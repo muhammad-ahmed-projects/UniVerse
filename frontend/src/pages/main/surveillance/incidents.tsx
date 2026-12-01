@@ -1,7 +1,7 @@
 import { ComponentCard } from "@/components/shared/component-card";
 import { PageBreadcrumb } from "@/components/shared/page-breadcrumb";
 import { PageMeta } from "@/components/shared/page-meta";
-import { EvidenceThumbnails } from "@/components/surveillance/evidence-gallery";
+import { Evidence } from "@/components/surveillance/evidence-clip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -47,14 +47,14 @@ export default function IncidentsPage() {
   useAlertsSocket((msg) => {
     if (msg.type === "incident_update") {
       load();
-    } else if (msg.type === "alert_image" && msg.incident_id !== null) {
-      // Evidence can still arrive for an alert just after it was promoted.
+    } else if (msg.type === "alert_clip" && msg.incident_id !== null) {
+      // The clip can still arrive for an alert just after it was promoted.
       setIncidents(
         (prev) =>
           prev?.map((i) =>
             i.id === msg.incident_id &&
-            !i.images.some((img) => img.id === msg.image.id)
-              ? { ...i, images: [...i.images, msg.image] }
+            !i.clips.some((c) => c.id === msg.clip.id)
+              ? { ...i, clips: [...i.clips, msg.clip] }
               : i,
           ) ?? prev,
       );
@@ -187,7 +187,8 @@ export default function IncidentsPage() {
                         <StatusBadge status={incident.status} />
                       </TableCell>
                       <TableCell className="px-5 py-4">
-                        <EvidenceThumbnails
+                        <Evidence
+                          clips={incident.clips}
                           images={incident.images}
                           title={`Incident #${incident.id} · ${incident.title}`}
                         />

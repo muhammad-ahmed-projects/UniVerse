@@ -1,6 +1,16 @@
 import { apiClient } from "./api-client";
 
-/** Evidence snapshot metadata; the JPEG itself is at alertImagePath(image). */
+/** Evidence video: a few seconds before and after the alert. */
+export interface AlertClip {
+  id: number;
+  alert_id: number;
+  duration_seconds: number;
+  /** Where in the clip the alert fired. */
+  event_seconds: number;
+  created_at: string;
+}
+
+/** Evidence snapshot metadata (alerts older than clips); the JPEG itself is at alertImagePath(image). */
 export interface AlertImage {
   id: number;
   alert_id: number;
@@ -17,6 +27,8 @@ export interface Alert {
   incident_id: number | null;
   triggered_at: string;
   images: AlertImage[];
+  /** null while it's being recorded, or if there is none. */
+  clip: AlertClip | null;
   /** Operator verdict; null = not reviewed yet. */
   review_status: ReviewStatus | null;
   reviewed_by: number | null;
@@ -57,6 +69,12 @@ export const ALERT_TYPE_LABELS: Record<string, string> = {
 };
 
 export const alertTypeLabel = (type: string) => ALERT_TYPE_LABELS[type] ?? type;
+
+export const alertClipPath = (clip: AlertClip) =>
+  `/alerts/${clip.alert_id}/clip`;
+
+export const alertClipPosterPath = (clip: AlertClip) =>
+  `/alerts/${clip.alert_id}/clip/poster`;
 
 export const alertImagePath = (image: AlertImage) =>
   `/alerts/${image.alert_id}/images/${image.id}`;

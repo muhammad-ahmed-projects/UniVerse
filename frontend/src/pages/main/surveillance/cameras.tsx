@@ -271,7 +271,7 @@ export default function CamerasPage() {
               {pendingDelete?.name}
             </span>{" "}
             will be deleted together with all its alerts, incidents, evidence
-            photos and settings. Its monitoring is stopped. This can't be
+            videos and settings. Its monitoring is stopped. This can't be
             undone.
           </>
         }

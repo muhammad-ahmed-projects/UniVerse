@@ -49,6 +49,7 @@ export default function NotificationDropdown() {
             incident_id: null,
             triggered_at: msg.triggered_at,
             images: [],
+            clip: null,
             review_status: null,
             reviewed_by: null,
             reviewed_at: null,

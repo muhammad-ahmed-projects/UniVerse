@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { type AlertImage, getCurrentUser, getStoredToken } from "@/services";
+import { type AlertClip, getCurrentUser, getStoredToken } from "@/services";
 
 export const WS_BASE_URL =
   import.meta.env.VITE_WS_BASE_URL ?? "ws://127.0.0.1:8000";
@@ -20,10 +20,10 @@ export type SocketMessage =
   | { type: "camera_status"; camera_id: number; status: string }
   | { type: "incident_update"; id: number; status: string }
   | {
-      type: "alert_image";
+      type: "alert_clip";
       alert_id: number;
       incident_id: number | null;
-      image: AlertImage;
+      clip: AlertClip;
     }
   | { type: "camera_runner"; camera_id: number; running: boolean }
   | { type: "account_request"; kind: "signup" | "password_reset" }

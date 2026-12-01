@@ -1,4 +1,4 @@
-import type { AlertImage } from "./alerts";
+import type { AlertClip, AlertImage } from "./alerts";
 import { apiClient } from "./api-client";
 
 export type IncidentStatus = "open" | "acknowledged" | "resolved";
@@ -18,6 +18,7 @@ export interface Incident {
   updated_at: string;
   /** Evidence of the alert(s) this incident was promoted from. */
   images: AlertImage[];
+  clips: AlertClip[];
 }
 
 export interface IncidentCreateInput {

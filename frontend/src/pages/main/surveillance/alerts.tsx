@@ -1,7 +1,7 @@
 import { ComponentCard } from "@/components/shared/component-card";
 import { PageBreadcrumb } from "@/components/shared/page-breadcrumb";
 import { PageMeta } from "@/components/shared/page-meta";
-import { EvidenceThumbnails } from "@/components/surveillance/evidence-gallery";
+import { Evidence } from "@/components/surveillance/evidence-clip";
 import { ReviewStatsCard } from "@/components/surveillance/review-stats-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -72,7 +72,8 @@ export default function AlertsPage() {
           extra_data: null,
           incident_id: null,
           triggered_at: msg.triggered_at,
-          images: [], // evidence arrives right after, as alert_image messages
+          images: [],
+          clip: null, // arrives a few seconds later, as an alert_clip message
           review_status: null,
           reviewed_by: null,
           reviewed_at: null,
@@ -81,16 +82,8 @@ export default function AlertsPage() {
         if (prev?.some((a) => a.id === newAlert.id)) return prev;
         return prev ? [newAlert, ...prev] : [newAlert];
       });
-    } else if (msg.type === "alert_image") {
-      setAlerts(
-        (prev) =>
-          prev?.map((a) =>
-            a.id === msg.alert_id &&
-            !a.images.some((img) => img.id === msg.image.id)
-              ? { ...a, images: [...a.images, msg.image] }
-              : a,
-          ) ?? prev,
-      );
+    } else if (msg.type === "alert_clip") {
+      patch(msg.alert_id, { clip: msg.clip });
     } else if (msg.type === "alert_review") {
       patch(msg.alert_id, { review_status: msg.review_status });
     } else if (msg.type === "incident_update") {
@@ -224,8 +217,10 @@ export default function AlertsPage() {
                           {alert.message}
                         </TableCell>
                         <TableCell className="px-5 py-4">
-                          <EvidenceThumbnails
+                          <Evidence
+                            clips={alert.clip ? [alert.clip] : []}
                             images={alert.images}
+                            triggeredAt={alert.triggered_at}
                             title={`${alertTypeLabel(alert.alert_type)} · camera #${alert.camera_id}`}
                           />
                         </TableCell>
