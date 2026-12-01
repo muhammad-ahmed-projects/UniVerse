@@ -57,6 +57,7 @@ export default function PeoplePage() {
   const [photosFor, setPhotosFor] = useState<Person | null>(null);
   const [pendingRemoval, setPendingRemoval] = useState<Person | null>(null);
   const [isRemoving, setIsRemoving] = useState(false);
+  const [blockingId, setBlockingId] = useState<number | null>(null);
   const now = useNow(30_000);
   const isAdmin = user?.role === "admin";
 
@@ -125,6 +126,29 @@ export default function PeoplePage() {
       );
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const toggleBlocked = async (person: Person) => {
+    setBlockingId(person.id);
+    try {
+      const updated = await peopleApi.setBlocked(person.id, !person.is_blocked);
+      setPeople(
+        (prev) => prev?.map((p) => (p.id === updated.id ? updated : p)) ?? prev,
+      );
+      toast.success(
+        updated.is_blocked
+          ? `${person.name} is on the watchlist`
+          : `${person.name} is off the watchlist`,
+        "Face recognition applies it within 30 seconds.",
+      );
+    } catch (err) {
+      toast.error(
+        "Couldn't change the watchlist",
+        err instanceof ApiError ? err.message : undefined,
+      );
+    } finally {
+      setBlockingId(null);
     }
   };
 
@@ -316,9 +340,13 @@ export default function PeoplePage() {
                         {person.notes ?? "—"}
                       </TableCell>
                       <TableCell className="px-5 py-4">
-                        <Badge color={person.is_active ? "success" : "gray"}>
-                          {person.is_active ? "active" : "inactive"}
-                        </Badge>
+                        {person.is_blocked ? (
+                          <Badge color="error">blocked</Badge>
+                        ) : (
+                          <Badge color={person.is_active ? "success" : "gray"}>
+                            {person.is_active ? "active" : "inactive"}
+                          </Badge>
+                        )}
                       </TableCell>
                       {isAdmin && (
                         <TableCell className="px-5 py-4">
@@ -329,6 +357,19 @@ export default function PeoplePage() {
                               onClick={() => setPhotosFor(person)}
                             >
                               Face photos
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={blockingId === person.id}
+                              title={
+                                person.is_blocked
+                                  ? "Stop alerting when this person is recognized"
+                                  : "Raise a high-priority alert when this person is recognized"
+                              }
+                              onClick={() => void toggleBlocked(person)}
+                            >
+                              {person.is_blocked ? "Unblock" : "Block"}
                             </Button>
                             <Button
                               size="sm"

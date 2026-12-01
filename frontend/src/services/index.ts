@@ -6,6 +6,7 @@ export * from "./camera-settings";
 export * from "./cameras";
 export * from "./dashboard";
 export * from "./incidents";
+export * from "./notifications";
 export * from "./people";
 export * from "./runners";
 export * from "./users";

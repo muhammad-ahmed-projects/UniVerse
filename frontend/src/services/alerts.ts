@@ -61,6 +61,7 @@ export const ALERT_TYPE_LABELS: Record<string, string> = {
   FALL_DETECTED: "Possible fall",
   ABANDONED_OBJECT: "Unattended object",
   UNKNOWN_FACE: "Unknown face",
+  BLOCKED_PERSON: "Blocked person",
   TAMPER_COVERED: "Camera covered",
   TAMPER_MOVED: "Camera moved",
   TAMPER_DEFOCUSED: "Camera out of focus",

@@ -5,6 +5,8 @@ export interface Person {
   name: string;
   notes: string | null;
   is_active: boolean;
+  /** Watchlist: being recognized raises a high-priority alert. */
+  is_blocked: boolean;
   created_at: string;
   /** Registered face photos; 0 means the recognizer can't identify them yet. */
   face_count: number;
@@ -33,6 +35,8 @@ export const peopleApi = {
   get: (id: number) => apiClient.get<Person>(`/people/${id}`),
   create: (input: PersonCreateInput) =>
     apiClient.post<Person>("/people", input),
+  setBlocked: (id: number, isBlocked: boolean) =>
+    apiClient.patch<Person>(`/people/${id}`, { is_blocked: isBlocked }),
   remove: (id: number) => apiClient.delete<void>(`/people/${id}`),
   listFaces: (personId: number) =>
     apiClient.get<FaceSample[]>(`/people/${personId}/faces`),

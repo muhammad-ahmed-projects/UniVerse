@@ -39,4 +39,5 @@ export const incidentsApi = {
     apiClient.patch<Incident>(`/incidents/${id}/acknowledge`),
   resolve: (id: number) =>
     apiClient.patch<Incident>(`/incidents/${id}/resolve`),
+  report: (id: number) => apiClient.getBlob(`/incidents/${id}/report.pdf`),
 };

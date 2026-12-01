@@ -49,12 +49,16 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "monitoring.stop": "Stopped monitoring",
   "person.create": "Registered a person",
   "person.delete": "Removed a person",
+  "person.block": "Added a person to the watchlist",
+  "person.unblock": "Took a person off the watchlist",
   "face.add": "Added a face photo",
   "face.view": "Viewed a face photo",
   "face.delete": "Deleted a face photo",
   "incident.create": "Created an incident",
   "incident.acknowledge": "Acknowledged an incident",
   "incident.resolve": "Resolved an incident",
+  "incident.report": "Downloaded an incident report",
+  "notification.test": "Sent a test notification",
   "alert.review": "Reviewed an alert",
 };
 

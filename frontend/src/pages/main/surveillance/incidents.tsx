@@ -30,6 +30,7 @@ export default function IncidentsPage() {
   const highlight = useHighlight("incident", incidents !== null);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [reportId, setReportId] = useState<number | null>(null);
 
   const load = () => {
     incidentsApi
@@ -60,6 +61,25 @@ export default function IncidentsPage() {
       );
     }
   });
+
+  const downloadReport = async (incident: Incident) => {
+    setReportId(incident.id);
+    try {
+      const url = URL.createObjectURL(await incidentsApi.report(incident.id));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `incident-${incident.id}.pdf`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (err) {
+      toast.error(
+        "Couldn't make the report",
+        err instanceof ApiError ? err.message : undefined,
+      );
+    } finally {
+      setReportId(null);
+    }
+  };
 
   const act = async (incident: Incident, action: "acknowledge" | "resolve") => {
     setBusyId(incident.id);
@@ -223,6 +243,16 @@ export default function IncidentsPage() {
                         {incident.status === "resolved" && (
                           <span className="text-sm text-gray-400">Done</span>
                         )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="ms-2"
+                          disabled={reportId === incident.id}
+                          onClick={() => void downloadReport(incident)}
+                          aria-label={`Download PDF report of incident ${incident.id}`}
+                        >
+                          {reportId === incident.id ? <Spinner /> : "PDF"}
+                        </Button>
                       </TableCell>
                     </TableRow>
                   ))}

@@ -12,7 +12,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast-manager";
+import { TelegramCard } from "@/components/surveillance/telegram-card";
 import { useAuth } from "@/contexts";
 import {
   ApiError,
@@ -38,7 +40,13 @@ const DEFAULTS: CameraSettingsInput = {
   running_speed: 0.6,
   abandoned_seconds: 30,
   fall_seconds: 2,
+  schedule_enabled: false,
+  schedule_start: "18:00",
+  schedule_end: "08:00",
+  schedule_days: "0123456",
 };
+
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 function NumberField({
   label,
@@ -228,6 +236,70 @@ export default function SettingsPage() {
 
             <div>
               <h4 className="mb-3 text-sm font-semibold text-gray-800 dark:text-white/90">
+                Restricted Area Schedule
+              </h4>
+              <Field orientation="horizontal" className="mb-3">
+                <Switch
+                  checked={form.schedule_enabled}
+                  onCheckedChange={(v) => update("schedule_enabled", v)}
+                  disabled={isReadOnly}
+                />
+                <FieldLabel className="font-normal">
+                  Only alert at certain times
+                </FieldLabel>
+              </Field>
+              {form.schedule_enabled && (
+                <div className="flex flex-wrap items-end gap-4">
+                  <Field className="w-36">
+                    <FieldLabel>From</FieldLabel>
+                    <Input
+                      type="time"
+                      value={form.schedule_start}
+                      onChange={(e) => update("schedule_start", e.target.value)}
+                    />
+                  </Field>
+                  <Field className="w-36">
+                    <FieldLabel>To</FieldLabel>
+                    <Input
+                      type="time"
+                      value={form.schedule_end}
+                      onChange={(e) => update("schedule_end", e.target.value)}
+                    />
+                  </Field>
+                  <div className="flex flex-wrap gap-1.5">
+                    {WEEKDAYS.map((label, i) => {
+                      const on = form.schedule_days.includes(String(i));
+                      return (
+                        <Button
+                          key={label}
+                          size="sm"
+                          variant={on ? "default" : "outline"}
+                          aria-pressed={on}
+                          onClick={() =>
+                            update(
+                              "schedule_days",
+                              on
+                                ? form.schedule_days.replace(String(i), "")
+                                : form.schedule_days + String(i),
+                            )
+                          }
+                        >
+                          {label}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              <p className="mt-1.5 text-xs text-gray-400">
+                When restricted-area and loitering alerts are on. If "To" is
+                earlier than "From", the window runs past midnight and belongs
+                to the day it starts on. Other alerts are not affected.
+              </p>
+            </div>
+
+            <div>
+              <h4 className="mb-3 text-sm font-semibold text-gray-800 dark:text-white/90">
                 Loitering
               </h4>
               <div className="max-w-xs">
@@ -355,6 +427,8 @@ export default function SettingsPage() {
           </fieldset>
         )}
       </ComponentCard>
+
+      {!isReadOnly && <TelegramCard />}
     </div>
   );
 }

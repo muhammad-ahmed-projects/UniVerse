@@ -18,6 +18,12 @@ export interface CameraSettings {
   running_speed: number;
   abandoned_seconds: number;
   fall_seconds: number;
+  /** When the restricted-area rules are on; off = always. Times are "HH:MM". */
+  schedule_enabled: boolean;
+  schedule_start: string;
+  schedule_end: string;
+  /** Weekdays the window starts on, "0" = Monday. */
+  schedule_days: string;
 }
 
 export type CameraSettingsInput = Omit<CameraSettings, "camera_id">;
