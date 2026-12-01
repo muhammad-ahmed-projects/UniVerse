@@ -1,12 +1,22 @@
 import { apiClient } from "./api-client";
 
-/** Evidence video: a few seconds before and after the alert. */
+/** One detection within an alert's activity. */
+export interface AlertEvent {
+  alert_type: string;
+  priority: Alert["priority"];
+  message: string;
+  /** Seconds after the alert was triggered. */
+  at_seconds: number;
+}
+
+/** Evidence video: the whole activity, plus a few seconds before and after. */
 export interface AlertClip {
   id: number;
   alert_id: number;
   duration_seconds: number;
   /** Where in the clip the alert fired. */
   event_seconds: number;
+  events: AlertEvent[];
   created_at: string;
 }
 
@@ -26,6 +36,11 @@ export interface Alert {
   extra_data: Record<string, unknown> | null;
   incident_id: number | null;
   triggered_at: string;
+  /** The activity is still going on. */
+  ongoing: boolean;
+  ended_at: string | null;
+  /** null on alerts older than this feature. */
+  events: AlertEvent[] | null;
   images: AlertImage[];
   /** null while it's being recorded, or if there is none. */
   clip: AlertClip | null;
@@ -70,6 +85,22 @@ export const ALERT_TYPE_LABELS: Record<string, string> = {
 };
 
 export const alertTypeLabel = (type: string) => ALERT_TYPE_LABELS[type] ?? type;
+
+/** "45 s", "2 min 5 s" */
+export function formatDuration(seconds: number): string {
+  const s = Math.max(Math.round(seconds), 0);
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
+/** How long an alert's activity lasted, in seconds; null if not known. */
+export function alertDuration(alert: Alert): number | null {
+  if (alert.ended_at === null) return null;
+  return (
+    (new Date(alert.ended_at).getTime() -
+      new Date(alert.triggered_at).getTime()) /
+    1000
+  );
+}
 
 export const alertClipPath = (clip: AlertClip) =>
   `/alerts/${clip.alert_id}/clip`;

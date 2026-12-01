@@ -3,7 +3,7 @@ import { apiClient } from "@/services";
 
 type AuthedImage =
   | { status: "loading"; src: null }
-  | { status: "ready"; src: string }
+  | { status: "ready"; src: string; type: string }
   | { status: "error"; src: null };
 
 /** Loads a protected image (evidence, face photo) with the bearer token and
@@ -22,7 +22,7 @@ export function useAuthedImage(path: string): AuthedImage {
       .then((blob) => {
         if (cancelled) return;
         url = URL.createObjectURL(blob);
-        setState({ path, image: { status: "ready", src: url } });
+        setState({ path, image: { status: "ready", src: url, type: blob.type } });
       })
       .catch(() => {
         if (!cancelled)

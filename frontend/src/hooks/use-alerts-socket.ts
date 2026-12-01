@@ -1,5 +1,10 @@
 import { useEffect, useRef } from "react";
-import { type AlertClip, getCurrentUser, getStoredToken } from "@/services";
+import {
+  type Alert,
+  type AlertClip,
+  getCurrentUser,
+  getStoredToken,
+} from "@/services";
 
 export const WS_BASE_URL =
   import.meta.env.VITE_WS_BASE_URL ?? "ws://127.0.0.1:8000";
@@ -16,7 +21,9 @@ export type SocketMessage =
       priority: string;
       message: string;
       triggered_at: string;
+      ongoing: boolean;
     }
+  | { type: "alert_update"; alert: Alert }
   | { type: "camera_status"; camera_id: number; status: string }
   | { type: "incident_update"; id: number; status: string }
   | {

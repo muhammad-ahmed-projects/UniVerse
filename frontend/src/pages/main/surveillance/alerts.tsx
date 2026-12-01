@@ -20,8 +20,10 @@ import {
   type Alert,
   ApiError,
   type ReviewStatus,
+  alertDuration,
   alertTypeLabel,
   alertsApi,
+  formatDuration,
   incidentsApi,
 } from "@/services";
 import { useEffect, useState } from "react";
@@ -33,6 +35,22 @@ function PriorityBadge({ priority }: { priority: string }) {
   if (priority === "high") return <Badge color="error">high</Badge>;
   if (priority === "low") return <Badge color="gray">low</Badge>;
   return <Badge color="warning">medium</Badge>;
+}
+
+function ActivityLength({ alert }: { alert: Alert }) {
+  const seconds = alertDuration(alert);
+  if (alert.ongoing)
+    return (
+      <span className="text-error-500 mt-0.5 block text-xs font-medium">
+        Going on now
+      </span>
+    );
+  if (seconds === null || seconds < 1) return null;
+  return (
+    <span className="mt-0.5 block text-xs text-gray-400 dark:text-gray-500">
+      Lasted {formatDuration(seconds)}
+    </span>
+  );
 }
 
 export default function AlertsPage() {
@@ -72,8 +90,11 @@ export default function AlertsPage() {
           extra_data: null,
           incident_id: null,
           triggered_at: msg.triggered_at,
+          ongoing: msg.ongoing,
+          ended_at: null,
+          events: null,
           images: [],
-          clip: null, // arrives a few seconds later, as an alert_clip message
+          clip: null, // arrives when the activity is over, as an alert_clip message
           review_status: null,
           reviewed_by: null,
           reviewed_at: null,
@@ -82,12 +103,17 @@ export default function AlertsPage() {
         if (prev?.some((a) => a.id === newAlert.id)) return prev;
         return prev ? [newAlert, ...prev] : [newAlert];
       });
+    } else if (msg.type === "alert_update") {
+      patch(msg.alert.id, msg.alert);
     } else if (msg.type === "alert_clip") {
       patch(msg.alert_id, { clip: msg.clip });
     } else if (msg.type === "alert_review") {
       patch(msg.alert_id, { review_status: msg.review_status });
-    } else if (msg.type === "incident_update") {
-      // Another operator may have promoted an alert; refresh link state.
+    } else if (
+      msg.type === "incident_update" ||
+      (msg.type === "camera_runner" && !msg.running)
+    ) {
+      // An alert may have been promoted, or ended because monitoring stopped.
       load();
     }
   });
@@ -203,6 +229,7 @@ export default function AlertsPage() {
                       >
                         <TableCell className="px-5 py-4 text-sm text-gray-500 dark:text-gray-400">
                           {new Date(alert.triggered_at).toLocaleString()}
+                          <ActivityLength alert={alert} />
                         </TableCell>
                         <TableCell className="px-5 py-4 text-sm text-gray-800 dark:text-white/90">
                           #{alert.camera_id}
@@ -215,12 +242,18 @@ export default function AlertsPage() {
                         </TableCell>
                         <TableCell className="px-5 py-4 text-sm text-gray-500 dark:text-gray-400">
                           {alert.message}
+                          {alert.events !== null && alert.events.length > 1 && (
+                            <span className="mt-0.5 block text-xs text-gray-400 dark:text-gray-500">
+                              {alert.events.length} detections in this activity
+                            </span>
+                          )}
                         </TableCell>
                         <TableCell className="px-5 py-4">
                           <Evidence
                             clips={alert.clip ? [alert.clip] : []}
                             images={alert.images}
-                            triggeredAt={alert.triggered_at}
+                            ongoing={alert.ongoing}
+                            endedAt={alert.ended_at ?? alert.triggered_at}
                             title={`${alertTypeLabel(alert.alert_type)} · camera #${alert.camera_id}`}
                           />
                         </TableCell>
