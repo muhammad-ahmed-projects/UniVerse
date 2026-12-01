@@ -149,7 +149,7 @@ def play(c: BackendClient, seconds: float, actions: dict[float, object], keep: t
         for at in [a for a in left if t >= a]:
             c.post_alert(*left.pop(at))
         if keep[0] < t < keep[1]:
-            c.keep_activity()
+            c.keep_activity("LOITERING")
         time.sleep(0.05)
 
 
@@ -159,13 +159,13 @@ def test_detections_close_together_are_one_alert_with_one_video(
     c = script()
     moved, covered = ("TAMPER_MOVED", "medium", "moved"), ("TAMPER_COVERED", "high", "covered")
     # Moved twice (the repeat isn't listed), covered, then 1.2 s of quiet, moved; then over.
-    play(c, 7.0, {1.5: moved, 1.7: moved, 2.0: covered, 3.2: ("CROWD", "medium", "crowd")})
+    play(c, 7.0, {1.5: moved, 1.7: moved, 2.0: covered, 3.2: ("TAMPER_DEFOCUSED", "high", "blurred")})
     alerts = client.get("/alerts", headers=auth(ai_service_token)).json()
     c.close()
     assert len(alerts) == 1
     alert = alerts[0]
     assert (alert["alert_type"], alert["priority"], alert["message"]) == ("TAMPER_COVERED", "high", "covered")
-    assert [e["alert_type"] for e in alert["events"]] == ["TAMPER_MOVED", "TAMPER_COVERED", "CROWD"]
+    assert [e["alert_type"] for e in alert["events"]] == ["TAMPER_MOVED", "TAMPER_COVERED", "TAMPER_DEFOCUSED"]
     assert 1.5 <= alert["events"][2]["at_seconds"] <= 1.9
     assert alert["ongoing"] is False and alert["ended_at"] is not None
     clip = alert["clip"]
@@ -173,6 +173,37 @@ def test_detections_close_together_are_one_alert_with_one_video(
     assert 2.8 <= clip["duration_seconds"] <= 3.6
     assert 0.8 <= clip["event_seconds"] <= 1.1
     assert len(clip["events"]) == 3
+
+
+def test_different_kinds_of_events_are_separate_alerts(client: TestClient, ai_service_token: str, script) -> None:
+    c = script()
+    loitering, fall = ("LOITERING", "high", "here"), ("FALL_DETECTED", "high", "fell")
+    play(c, 6.0, {1.2: ("ROI_ENTRY", "medium", "in"), 1.8: loitering, 2.2: fall})
+    c.close()
+    alerts = client.get("/alerts", headers=auth(ai_service_token)).json()
+    # Entering and staying are one story; the fall during it is its own alert and video.
+    assert [a["alert_type"] for a in alerts] == ["FALL_DETECTED", "LOITERING"]
+    assert [len(a["events"]) for a in alerts] == [1, 2]
+    assert all(a["clip"] for a in alerts)
+    assert alerts[0]["clip"]["event_seconds"] >= 0.8
+    assert alerts[1]["clip"]["duration_seconds"] > alerts[0]["clip"]["duration_seconds"]
+
+
+def test_two_blocked_people_are_two_alerts(client: TestClient, ai_service_token: str, script) -> None:
+    c = script()
+    for person_id in (1, 2, 1):
+        c.post_alert("BLOCKED_PERSON", "high", f"Blocked {person_id}", subject=person_id)
+    c.close()
+    assert len(client.get("/alerts", headers=auth(ai_service_token)).json()) == 2
+
+
+def test_long_stay_continues_as_its_most_serious_type(client: TestClient, ai_service_token: str, script) -> None:
+    c = script(max_video=2.0)
+    actions = {0.5: ("ROI_ENTRY", "medium", "in"), 1.0: ("LOITERING", "high", "stays")}
+    play(c, 4.5, actions, keep=(0.5, 3.5))
+    c.close()
+    newest = client.get("/alerts", headers=auth(ai_service_token)).json()[0]
+    assert (newest["alert_type"], newest["message"]) == ("LOITERING", "Still going on: stays")
 
 
 def test_activity_after_a_pause_is_a_new_alert(client: TestClient, ai_service_token: str, script) -> None:

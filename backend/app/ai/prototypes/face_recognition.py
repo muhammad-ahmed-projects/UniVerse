@@ -236,6 +236,7 @@ def recognize(args: argparse.Namespace, app: FaceAnalysis) -> None:
                         "high",
                         f"Blocked person recognized: {m.name}",
                         extra_data={"frame": frame_idx, "person_id": m.person_id, "similarity": round(m.score, 3)},
+                        subject=m.person_id,
                     )
 
         # No tracking here, so a cooldown (not per-person state) keeps one
@@ -253,8 +254,11 @@ def recognize(args: argparse.Namespace, app: FaceAnalysis) -> None:
                 )
 
         if client is not None:
-            if unknown or any(m.blocked for m in matches):
-                client.keep_activity()
+            if unknown:
+                client.keep_activity("UNKNOWN_FACE")
+            for m in matches:
+                if m.blocked:
+                    client.keep_activity("BLOCKED_PERSON", m.person_id)
             client.publish_frame(frame)
         if out_dir and frame_idx % args.frame_sample_every == 0:
             cv2.imwrite(str(out_dir / f"frame_{frame_idx:04d}.png"), frame)

@@ -58,6 +58,25 @@ STOP_FILE_ENV = "UNIVERSE_STOP_FILE"
 HEARTBEAT_SECONDS = 10.0
 
 
+# Alert types that are one story: they share an activity. Every other type is its
+# own, so a different kind of danger always gets its own alert and notification.
+_STORIES = {
+    "ROI_ENTRY": "restricted area",
+    "LOITERING": "restricted area",
+    "TAMPER_COVERED": "tampering",
+    "TAMPER_MOVED": "tampering",
+    "TAMPER_DEFOCUSED": "tampering",
+}
+_PRIORITY_RANK = {"low": 0, "medium": 1, "high": 2}
+
+# (story or alert type, subject)
+_Group = tuple[str, str]
+
+
+def _group(alert_type: str, subject: object) -> _Group:
+    return _STORIES.get(alert_type, alert_type), "" if subject is None else str(subject)
+
+
 def encode_jpeg(frame: np.ndarray, max_width: int, quality: int) -> bytes | None:
     height, width = frame.shape[:2]
     if width > max_width:
@@ -68,11 +87,12 @@ def encode_jpeg(frame: np.ndarray, max_width: int, quality: int) -> bytes | None
 
 @dataclass
 class _Activity:
-    """Everything detected without a long enough pause in between: one alert, one
-    video. Times are time.monotonic(). `writer` belongs to the media thread."""
+    """Detections of one group without a long enough pause in between: one alert,
+    one video. Times are time.monotonic(). `writer` belongs to the media thread."""
 
     alert: dict
-    alert_type: str
+    subject: object
+    alert_type: str  # of its most serious detection, like the alert's
     priority: str
     message: str
     started_at: float
@@ -119,9 +139,9 @@ class BackendClient:
         self._cond = threading.Condition()
         self._latest_frame: np.ndarray | None = None
         self._latest_seq = 0
-        self._activity: _Activity | None = None
+        self._activities: dict[_Group, _Activity] = {}
         # An activity that reached max_video, and when: if it goes on, it gets a new alert.
-        self._cut: tuple[_Activity, float] | None = None
+        self._cut: dict[_Group, tuple[_Activity, float]] = {}
         self._media: queue.SimpleQueue[Callable[[], None] | None] = queue.SimpleQueue()
         self._tasks: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
         self._stopping = False
@@ -207,20 +227,23 @@ class BackendClient:
         message: str,
         extra_data: dict | None = None,
         evidence: bool = True,
+        subject: object = None,
     ) -> dict | None:
         """Report a detection. With evidence=True it belongs to an activity: the
         first detection raises the alert, later ones are added to that alert until
         nothing has been detected for `activity_gap` seconds. Then one video, from
         `clip_before` seconds before the activity to `clip_after` seconds after it,
-        is attached to the alert.
+        is attached to the alert. Different kinds of events (and different
+        `subject`s, e.g. two blocked people) are separate activities.
         """
         recorded = evidence and self.clip_before + self.clip_after > 0
         event_at = time.monotonic()
+        group = _group(alert_type, subject)
         if recorded:
             with self._cond:
                 if self._stopping:
                     return None
-                activity = self._activity
+                activity = self._activities.get(group)
                 if activity is not None:
                     activity.last_at = event_at
                     self._add_to_activity(activity, event_at, alert_type, priority, message)
@@ -245,9 +268,10 @@ class BackendClient:
             return None
         if recorded:
             with self._cond:
-                self._cut = None
-                self._activity = _Activity(
+                self._cut.pop(group, None)
+                self._activities[group] = _Activity(
                     alert=alert,
+                    subject=subject,
                     alert_type=alert_type,
                     priority=priority,
                     message=message,
@@ -264,6 +288,8 @@ class BackendClient:
         if at - activity.sent.get(key, float("-inf")) < REPEAT_SECONDS:
             return
         activity.sent[key] = at
+        if _PRIORITY_RANK[priority] > _PRIORITY_RANK[activity.priority]:
+            activity.alert_type, activity.priority, activity.message = alert_type, priority, message
         path = f"/alerts/{activity.alert['id']}/events"
         body = {
             "alert_type": alert_type,
@@ -273,20 +299,23 @@ class BackendClient:
         }
         self._media.put(partial(self._post_media, path, body))
 
-    def keep_activity(self) -> None:
+    def keep_activity(self, alert_type: str, subject: object = None) -> None:
         """Call every frame while what was detected is still going on (e.g. someone
         is still in the restricted area), so the activity's video keeps recording."""
         now = time.monotonic()
+        group = _group(alert_type, subject)
         with self._cond:
-            if self._activity is not None:
-                self._activity.last_at = now
+            if group in self._activities:
+                self._activities[group].last_at = now
                 return
-            if self._cut is None or self._stopping:
+            if group not in self._cut or self._stopping:
                 return
-            (activity, cut_at), self._cut = self._cut, None
+            activity, cut_at = self._cut.pop(group)
         if now - cut_at < self.activity_gap:
             message = activity.message.removeprefix("Still going on: ")
-            self.post_alert(activity.alert_type, activity.priority, f"Still going on: {message}")
+            self.post_alert(
+                activity.alert_type, activity.priority, f"Still going on: {message}", subject=activity.subject
+            )
 
     def publish_frame(self, frame: np.ndarray) -> None:
         """Hand the latest annotated frame to the worker threads (live view + clips).
@@ -334,21 +363,21 @@ class BackendClient:
                 self._cond.wait(timeout=0.05)
                 now = time.monotonic()
                 frame, seq, stopping = self._latest_frame, self._latest_seq, self._stopping
-                activity = self._activity
-                ended, until = False, 0.0
-                if activity is not None:
-                    until = min(activity.last_at + self.clip_after, now)
+                current: list[tuple[_Activity, float, bool]] = []  # activity, record until, ended
+                for group, activity in list(self._activities.items()):
                     too_long = now - activity.started_at >= self.max_video
                     ended = stopping or too_long or now - activity.last_at >= self.activity_gap
                     if ended:
-                        self._activity = None
-                        self._cut = (activity, now) if too_long else None
+                        del self._activities[group]
+                        if too_long:
+                            self._cut[group] = (activity, now)
+                    current.append((activity, min(activity.last_at + self.clip_after, now), ended))
             if frame is not None and seq != last_seq and now >= next_frame_at:
                 last_seq, next_frame_at = seq, now + 1.0 / BUFFER_MAX_FPS
                 jpeg = encode_jpeg(frame, CLIP_MAX_WIDTH, CLIP_JPEG_QUALITY)
                 if jpeg is not None:
                     buffer.add(now, jpeg)
-            if activity is not None:
+            for activity, until, ended in current:
                 for at, jpeg in buffer.between(activity.recorded_to, until):
                     activity.recorded_to = at + 1e-6
                     self._media.put(partial(activity.writer.add, at, jpeg))

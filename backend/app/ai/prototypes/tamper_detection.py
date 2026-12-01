@@ -127,7 +127,7 @@ def run(args: argparse.Namespace) -> None:
 
         if client is not None:
             if current_state != "normal":
-                client.keep_activity()
+                client.keep_activity(f"TAMPER_{current_state.upper()}")
             client.publish_frame(frame)
 
         if out_dir and frame_idx % args.frame_sample_every == 0:
