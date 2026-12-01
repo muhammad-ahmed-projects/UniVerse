@@ -48,7 +48,7 @@ def report(
     if client is None:
         return
     client.heartbeat(new)
-    # No evidence images: there's no frame while offline, and "restored" needs none.
+    # No evidence clip: there's no frame while offline, and "restored" needs none.
     if new == "offline":
         client.post_alert(
             "CAMERA_OFFLINE",

@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.schemas.alert import AlertImageOut, Priority
+from app.schemas.alert import AlertClipOut, AlertImageOut, Priority
 
 IncidentStatus = Literal["open", "acknowledged", "resolved"]
 
@@ -33,3 +33,4 @@ class IncidentOut(BaseModel):
     updated_at: datetime
     # Evidence of the alert(s) this incident was promoted from.
     images: list[AlertImageOut]
+    clips: list[AlertClipOut]

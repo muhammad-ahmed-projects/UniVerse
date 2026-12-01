@@ -25,6 +25,18 @@ class AlertImageOut(BaseModel):
     captured_at: datetime
 
 
+class AlertClipOut(BaseModel):
+    """Metadata only; the video is GET /alerts/{alert_id}/clip."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    alert_id: int
+    duration_seconds: float
+    event_seconds: float
+    created_at: datetime
+
+
 class AlertOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -36,7 +48,9 @@ class AlertOut(BaseModel):
     extra_data: dict | None
     incident_id: int | None
     triggered_at: datetime
+    # Snapshots: only alerts raised before clips existed have them.
     images: list[AlertImageOut]
+    clip: AlertClipOut | None
     review_status: ReviewStatus | None
     reviewed_by: int | None
     reviewed_at: datetime | None

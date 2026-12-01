@@ -1,13 +1,13 @@
 """Shared HTTP client so the AI scripts can read camera_settings, report
 camera status, write real alerts, stream live frames, and attach evidence
-snapshots through the running FastAPI backend.
+video clips through the running FastAPI backend.
 
 Goes through the real REST API (not a direct DB connection) so camera_id
 validation, priority validation, and the WebSocket broadcast on new alerts
 all happen exactly as they do for any other API client.
 
 Network work that happens every frame (live view) or after an alert
-(evidence snapshots, face sightings) runs on a background thread, so a
+(evidence clips, face sightings) runs on background threads, so a
 slow or unreachable backend never stalls the detection loop.
 
 Credentials: pass --api-username/--api-password, or set the
@@ -30,18 +30,25 @@ import numpy as np
 import requests
 from dotenv import load_dotenv
 
+from app.ai.prototypes.evidence_clip import (
+    CLIP_JPEG_QUALITY,
+    CLIP_MAX_WIDTH,
+    FrameBuffer,
+    encode_webm,
+    select_frames,
+)
+
 load_dotenv()
 logger = logging.getLogger("universe.backend_client")
 
 # Live view is downscaled: it's for a dashboard tile, not a recording.
 STREAM_MAX_WIDTH = 640
 STREAM_JPEG_QUALITY = 70
-EVIDENCE_MAX_WIDTH = 1280
-EVIDENCE_JPEG_QUALITY = 85
 # After a 409 (another script owns this camera's live view), wait before retrying.
 STREAM_CONFLICT_BACKOFF_SECONDS = 2.0
-# How long an evidence capture waits for a fresh frame before giving up.
-EVIDENCE_FRAME_WAIT_SECONDS = 3.0
+# Frames per second kept for evidence clips (detection is usually slower than this).
+BUFFER_MAX_FPS = 10.0
+CLIP_UPLOAD_TIMEOUT_SECONDS = 30.0
 # While frames flow, refresh the camera's "online" status and last_seen_at this often.
 HEARTBEAT_SECONDS = 10.0
 
@@ -55,11 +62,10 @@ def encode_jpeg(frame: np.ndarray, max_width: int, quality: int) -> bytes | None
 
 
 @dataclass
-class _EvidenceJob:
+class _ClipJob:
     alert_id: int
-    due_at: float  # time.monotonic()
-    min_seq: int  # only a frame published after the alert counts
-    give_up_at: float
+    event_at: float  # time.monotonic()
+    due_at: float  # when the "after" part is complete
 
 
 class BackendClient:
@@ -72,8 +78,8 @@ class BackendClient:
         source_name: str,
         stream_fps: float = 5.0,
         stream_priority: int = 1,
-        evidence_frames: int = 3,
-        evidence_interval: float = 1.0,
+        clip_before: float = 5.0,
+        clip_after: float = 5.0,
         timeout: float = 5.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -82,24 +88,28 @@ class BackendClient:
         self.source_name = source_name
         self.stream_fps = stream_fps
         self.stream_priority = stream_priority
-        self.evidence_frames = evidence_frames
-        self.evidence_interval = evidence_interval
+        self.clip_before = clip_before
+        self.clip_after = clip_after
         self._username = username
         self._password = password
-        # requests.Session isn't thread-safe: one for the caller's thread, one for the worker.
+        # requests.Session isn't thread-safe: one per thread.
         self._session = requests.Session()
         self._worker_session = requests.Session()
+        self._clip_session = requests.Session()
         self._token = self._login()
 
         self._cond = threading.Condition()
         self._latest_frame: np.ndarray | None = None
         self._latest_seq = 0
-        self._evidence_jobs: list[_EvidenceJob] = []
+        self._clip_jobs: list[_ClipJob] = []
         self._tasks: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
         self._stopping = False
         self._last_warning: dict[str, float] = {}
         self._worker = threading.Thread(target=self._run_worker, name="universe-media", daemon=True)
         self._worker.start()
+        # Its own thread: the live view's uploads would leave gaps in the recording.
+        self._recorder = threading.Thread(target=self._run_recorder, name="universe-clips", daemon=True)
+        self._recorder.start()
 
     # ---- HTTP -------------------------------------------------------------
 
@@ -123,10 +133,11 @@ class BackendClient:
         session = session or self._session
         url = f"{self.base_url}{path}"
         headers = kwargs.pop("headers", {})
-        resp = session.request(method, url, headers={**headers, **self._headers()}, timeout=self.timeout, **kwargs)
+        kwargs.setdefault("timeout", self.timeout)
+        resp = session.request(method, url, headers={**headers, **self._headers()}, **kwargs)
         if resp.status_code == 401:
             self._token = self._login()
-            resp = session.request(method, url, headers={**headers, **self._headers()}, timeout=self.timeout, **kwargs)
+            resp = session.request(method, url, headers={**headers, **self._headers()}, **kwargs)
         return resp
 
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
@@ -176,10 +187,11 @@ class BackendClient:
         extra_data: dict | None = None,
         evidence: bool = True,
     ) -> dict | None:
-        """Raise an alert. With evidence=True, the next `evidence_frames` frames
-        passed to publish_frame (one every `evidence_interval` seconds) are
-        attached to it as evidence images.
+        """Raise an alert. With evidence=True, a video of the frames passed to
+        publish_frame, from `clip_before` seconds before now to `clip_after`
+        seconds after, is attached to it once it's recorded.
         """
+        event_at = time.monotonic()
         # Mid-loop call: a backend restart or network blip must not kill the
         # detection loop, so log and carry on (the console print still records it).
         try:
@@ -197,18 +209,19 @@ class BackendClient:
         except requests.RequestException as exc:
             logger.warning("posting %s alert for camera %s failed: %s", alert_type, self.camera_id, exc)
             return None
-        if evidence and self.evidence_frames > 0:
-            self._schedule_evidence(alert["id"])
+        if evidence and self.clip_before + self.clip_after > 0:
+            with self._cond:
+                self._clip_jobs.append(_ClipJob(alert["id"], event_at, event_at + self.clip_after))
         return alert
 
     def publish_frame(self, frame: np.ndarray) -> None:
-        """Hand the latest annotated frame to the worker (live view + evidence).
+        """Hand the latest annotated frame to the worker threads (live view + clips).
         Cheap: stores a reference, no copy or encoding on the caller's thread.
         Pass a frame you won't draw on afterwards."""
         with self._cond:
             self._latest_frame = frame
             self._latest_seq += 1
-            self._cond.notify()
+            self._cond.notify_all()
 
     def report_sighting(self, person_id: int, similarity: float) -> None:
         def task() -> None:
@@ -225,31 +238,67 @@ class BackendClient:
             self._cond.notify()
 
     def close(self) -> None:
-        """Finish pending evidence uploads (bounded), then stop the worker."""
+        """Upload pending clips with what was recorded so far, then stop the threads."""
         with self._cond:
             self._stopping = True
-            self._cond.notify()
-        self._worker.join(timeout=EVIDENCE_FRAME_WAIT_SECONDS + self.evidence_frames * self.evidence_interval + 5)
+            self._cond.notify_all()
+        self._recorder.join(timeout=CLIP_UPLOAD_TIMEOUT_SECONDS + 10)
+        self._worker.join(timeout=10)
 
     # ---- Background worker ------------------------------------------------
 
-    def _schedule_evidence(self, alert_id: int) -> None:
-        now = time.monotonic()
-        with self._cond:
-            min_seq = self._latest_seq + 1
-            for i in range(self.evidence_frames):
-                due = now + i * self.evidence_interval
-                self._evidence_jobs.append(
-                    _EvidenceJob(alert_id, due, min_seq, give_up_at=due + EVIDENCE_FRAME_WAIT_SECONDS)
+    def _run_recorder(self) -> None:
+        # Slack, so a job cut a little late still has its "before" frames.
+        buffer = FrameBuffer(self.clip_before + self.clip_after + 5.0)
+        last_seq, next_frame_at = 0, 0.0
+        uploads: queue.SimpleQueue[tuple[_ClipJob, list[tuple[float, bytes]]] | None] = queue.SimpleQueue()
+        # Encoding and uploading takes a second or two: not on the recording thread.
+        uploader = threading.Thread(target=self._run_uploader, args=(uploads,), name="universe-upload", daemon=True)
+        uploader.start()
+        while True:
+            with self._cond:
+                self._cond.wait(timeout=0.05)
+                now = time.monotonic()
+                frame, seq, stopping = self._latest_frame, self._latest_seq, self._stopping
+                due = [j for j in self._clip_jobs if stopping or now >= j.due_at]
+                for job in due:
+                    self._clip_jobs.remove(job)
+            if frame is not None and seq != last_seq and now >= next_frame_at:
+                last_seq, next_frame_at = seq, now + 1.0 / BUFFER_MAX_FPS
+                jpeg = encode_jpeg(frame, CLIP_MAX_WIDTH, CLIP_JPEG_QUALITY)
+                if jpeg is not None:
+                    buffer.add(now, jpeg)
+            for job in due:
+                start, end = job.event_at - self.clip_before, min(job.due_at, now)
+                uploads.put((job, select_frames(buffer.between(start, end), start, end)))
+            if stopping:
+                uploads.put(None)
+                uploader.join(timeout=CLIP_UPLOAD_TIMEOUT_SECONDS + 5)
+                return
+
+    def _run_uploader(self, uploads: "queue.SimpleQueue[tuple[_ClipJob, list[tuple[float, bytes]]] | None]") -> None:
+        while (item := uploads.get()) is not None:
+            job, slots = item
+            webm = encode_webm([jpeg for _, jpeg in slots])
+            if webm is None:
+                self._warn("clip", "no video recorded for alert %s", job.alert_id)
+                continue
+            try:
+                resp = self._send(
+                    "POST",
+                    f"/alerts/{job.alert_id}/clip",
+                    session=self._clip_session,
+                    files={"file": ("clip.webm", webm, "video/webm")},
+                    data={"event_seconds": round(max(job.event_at - slots[0][0], 0.0), 2)},
+                    timeout=CLIP_UPLOAD_TIMEOUT_SECONDS,  # the server decodes the clip to check it
                 )
-            self._cond.notify()
+                resp.raise_for_status()
+            except requests.RequestException as exc:
+                self._warn("clip", "evidence clip for alert %s failed: %s", job.alert_id, exc)
 
     def _run_worker(self) -> None:
         last_streamed_seq = 0
         next_stream_at = 0.0
-        # alert_id -> seq of its last evidence image, so a stalled feed doesn't
-        # attach the same frame several times.
-        evidence_seq: dict[int, int] = {}
         # Frames arriving means the camera works: every script (not only
         # camera_health) keeps its status "online" while it reads frames.
         last_heartbeat = float("-inf")
@@ -259,17 +308,7 @@ class BackendClient:
                 self._cond.wait(timeout=0.05)
                 now = time.monotonic()
                 frame, seq = self._latest_frame, self._latest_seq
-                due_jobs = [
-                    j for j in self._evidence_jobs if now >= j.due_at and (seq >= j.min_seq or now >= j.give_up_at)
-                ]
-                for job in due_jobs:
-                    self._evidence_jobs.remove(job)
-                done = self._stopping and not self._evidence_jobs and self._tasks.empty()
-
-            for job in due_jobs:
-                if frame is not None and seq >= job.min_seq and evidence_seq.get(job.alert_id) != seq:
-                    evidence_seq[job.alert_id] = seq
-                    self._upload_evidence(job.alert_id, frame)
+                done = self._stopping and self._tasks.empty()
 
             while not self._tasks.empty():
                 try:
@@ -329,21 +368,6 @@ class BackendClient:
             )
         return True
 
-    def _upload_evidence(self, alert_id: int, frame: np.ndarray) -> None:
-        jpeg = encode_jpeg(frame, EVIDENCE_MAX_WIDTH, EVIDENCE_JPEG_QUALITY)
-        if jpeg is None:
-            return
-        try:
-            resp = self._send(
-                "POST",
-                f"/alerts/{alert_id}/images",
-                session=self._worker_session,
-                files={"file": ("evidence.jpg", jpeg, "image/jpeg")},
-            )
-            resp.raise_for_status()
-        except requests.RequestException as exc:
-            self._warn("evidence", "evidence image for alert %s failed: %s", alert_id, exc)
-
 
 def add_backend_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
@@ -362,11 +386,9 @@ def add_backend_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--stream-fps", type=float, default=5.0, help="Live-view frames per second sent to the dashboard (0 = off)"
     )
+    parser.add_argument("--clip-before", type=float, default=5.0, help="Seconds of video kept from before an alert")
     parser.add_argument(
-        "--evidence-frames", type=int, default=3, help="Evidence images attached to each alert (0 = none)"
-    )
-    parser.add_argument(
-        "--evidence-interval", type=float, default=1.0, help="Seconds between an alert's evidence images"
+        "--clip-after", type=float, default=5.0, help="Seconds of video recorded after an alert (both 0 = no clip)"
     )
 
 
@@ -390,6 +412,6 @@ def build_client(args: argparse.Namespace, source_name: str, stream_priority: in
         source_name=source_name,
         stream_fps=max(args.stream_fps, 0.0),
         stream_priority=stream_priority,
-        evidence_frames=max(args.evidence_frames, 0),
-        evidence_interval=max(args.evidence_interval, 0.0),
+        clip_before=min(max(args.clip_before, 0.0), 25.0),
+        clip_after=min(max(args.clip_after, 0.0), 25.0),
     )

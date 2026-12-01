@@ -1,33 +1,29 @@
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_role
 from app.db.session import get_db
-from app.models.alert import Alert, AlertImage
+from app.models.alert import Alert, AlertClip, AlertImage
 from app.models.camera import Camera
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.schemas.alert import (
+    AlertClipOut,
     AlertCreate,
-    AlertImageOut,
     AlertOut,
     AlertReview,
     ReviewCounts,
     ReviewStats,
     ReviewStatsRow,
 )
-from app.services import images, media_store
+from app.services import clips, images, media_store
 from app.services.audit import Auditor, get_auditor
 from app.services.ws_manager import manager
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
-
-# An alert's evidence is a short burst (the AI scripts send 3 frames by
-# default); the cap stops a misbehaving client from filling the disk.
-MAX_IMAGES_PER_ALERT = 10
 
 
 @router.get("", response_model=list[AlertOut], dependencies=[Depends(get_current_user)])
@@ -157,50 +153,78 @@ def review_alert(
 
 
 @router.post(
-    "/{alert_id}/images",
-    response_model=AlertImageOut,
+    "/{alert_id}/clip",
+    response_model=AlertClipOut,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(require_role(UserRole.ADMIN, UserRole.AI_SERVICE))],
 )
-def upload_alert_image(
+def upload_alert_clip(
     alert_id: int,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    event_seconds: float = Form(ge=0, le=clips.MAX_CLIP_SECONDS, allow_inf_nan=False),
     db: Session = Depends(get_db),
-) -> AlertImage:
-    """Attach an evidence snapshot to an alert (sent by the AI scripts right
-    after they raise the alert)."""
-    # Row lock so concurrent uploads can't race past MAX_IMAGES_PER_ALERT.
+) -> AlertClip:
+    """Attach the evidence video to an alert (sent by the detection scripts a
+    few seconds after the alert, once the "after" part is recorded)."""
+    # Decoding takes a while, so it happens before the row lock.
+    data = clips.read_upload(file)
+    info = clips.inspect(data, event_seconds)
+
     alert = db.query(Alert).filter(Alert.id == alert_id).with_for_update().first()
     if alert is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found")
-    if len(alert.images) >= MAX_IMAGES_PER_ALERT:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"An alert can have at most {MAX_IMAGES_PER_ALERT} images",
-        )
+    if alert.clip is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This alert already has a clip")
 
-    jpeg = images.encode_jpeg(images.decode(images.read_upload(file)))
-    file_name = media_store.save("evidence", jpeg)
-    image = AlertImage(alert_id=alert.id, file_name=file_name)
-    db.add(image)
+    poster_name = media_store.save("evidence", images.encode_jpeg(info.poster))
+    file_name = media_store.save("clips", data)
+    clip = AlertClip(
+        alert_id=alert.id,
+        file_name=file_name,
+        poster_name=poster_name,
+        duration_seconds=info.duration_seconds,
+        event_seconds=min(event_seconds, info.duration_seconds),
+    )
+    db.add(clip)
     try:
         db.commit()
     except Exception:
-        media_store.delete("evidence", file_name)
+        media_store.delete("evidence", poster_name)
+        media_store.delete("clips", file_name)
         raise
-    db.refresh(image)
+    db.refresh(clip)
 
     background_tasks.add_task(
         manager.broadcast,
         {
-            "type": "alert_image",
+            "type": "alert_clip",
             "alert_id": alert.id,
             "incident_id": alert.incident_id,
-            "image": AlertImageOut.model_validate(image).model_dump(mode="json"),
+            "clip": AlertClipOut.model_validate(clip).model_dump(mode="json"),
         },
     )
-    return image
+    return clip
+
+
+def _clip_file(kind: media_store.Kind, alert_id: int, db: Session, media_type: str) -> FileResponse:
+    clip = db.query(AlertClip).filter(AlertClip.alert_id == alert_id).first()
+    name = None if clip is None else clip.file_name if kind == "clips" else clip.poster_name
+    path = media_store.path_for(kind, name) if name else None
+    if path is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clip not found")
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "private, max-age=86400"})
+
+
+@router.get("/{alert_id}/clip", response_class=FileResponse, dependencies=[Depends(get_current_user)])
+def get_alert_clip(alert_id: int, db: Session = Depends(get_db)) -> FileResponse:
+    return _clip_file("clips", alert_id, db, "video/webm")
+
+
+@router.get("/{alert_id}/clip/poster", response_class=FileResponse, dependencies=[Depends(get_current_user)])
+def get_alert_clip_poster(alert_id: int, db: Session = Depends(get_db)) -> FileResponse:
+    """The frame at the moment of the alert, used as the thumbnail."""
+    return _clip_file("evidence", alert_id, db, "image/jpeg")
 
 
 @router.get(

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.session import Base
 
 if TYPE_CHECKING:
-    from app.models.alert import Alert, AlertImage
+    from app.models.alert import Alert, AlertClip, AlertImage
 
 
 class Incident(Base):
@@ -40,3 +40,8 @@ class Incident(Base):
     def images(self) -> list["AlertImage"]:
         """Evidence images of every alert linked to this incident."""
         return [image for alert in self.alerts for image in alert.images]
+
+    @property
+    def clips(self) -> list["AlertClip"]:
+        """Evidence video of every alert linked to this incident."""
+        return [alert.clip for alert in self.alerts if alert.clip is not None]

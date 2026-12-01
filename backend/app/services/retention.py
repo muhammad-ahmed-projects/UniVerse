@@ -1,7 +1,7 @@
-"""Configurable retention for evidence images (proposal: Security & Privacy).
+"""Configurable retention for evidence clips and images (proposal: Security & Privacy).
 
 EVIDENCE_RETENTION_DAYS (env, default 30; 0 = keep forever) -- evidence
-snapshots older than this are deleted, both the DB row and the file.
+clips and snapshots older than this are deleted, both the DB row and the files.
 Orphaned files (left on disk after their alert was deleted, e.g. when a
 camera is removed and its alerts cascade) are swept too.
 
@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from app.models.alert import AlertImage
+from app.models.alert import AlertClip, AlertImage
 from app.models.person import FaceEmbedding
 from app.services import media_store
 
@@ -46,12 +46,22 @@ def purge(db: Session, days: int | None = None) -> dict[str, int]:
             db.commit()
             for row in rows:
                 media_store.delete("evidence", row.file_name)
-        expired = len(rows)
+        clips = db.execute(
+            select(AlertClip.id, AlertClip.file_name, AlertClip.poster_name).where(AlertClip.created_at < cutoff)
+        ).all()
+        if clips:
+            db.execute(delete(AlertClip).where(AlertClip.id.in_([c.id for c in clips])))
+            db.commit()
+            for clip in clips:
+                media_store.delete("clips", clip.file_name)
+                media_store.delete("evidence", clip.poster_name)
+        expired = len(rows) + len(clips)
 
     orphans = 0
     now = time.time()
     known = {
-        "evidence": set(db.scalars(select(AlertImage.file_name))),
+        "evidence": set(db.scalars(select(AlertImage.file_name))) | set(db.scalars(select(AlertClip.poster_name))),
+        "clips": set(db.scalars(select(AlertClip.file_name))),
         "faces": set(db.scalars(select(FaceEmbedding.image_file).where(FaceEmbedding.image_file.is_not(None)))),
     }
     for kind, names in known.items():
@@ -61,5 +71,5 @@ def purge(db: Session, days: int | None = None) -> dict[str, int]:
                 orphans += 1
 
     if expired or orphans:
-        logger.info("retention purge: %d expired evidence images, %d orphaned files removed", expired, orphans)
+        logger.info("retention purge: %d expired evidence files, %d orphaned files removed", expired, orphans)
     return {"expired": expired, "orphans": orphans}

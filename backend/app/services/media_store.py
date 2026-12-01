@@ -1,10 +1,11 @@
-"""On-disk storage for evidence snapshots and registered-face thumbnails.
+"""On-disk storage for evidence clips/images and registered-face thumbnails.
 
 Files live under MEDIA_DIR (env, default backend/media/, gitignored):
-    evidence/  -- alert evidence JPEGs (AlertImage.file_name)
+    evidence/  -- JPEGs: clip posters (AlertClip.poster_name) and older alerts' snapshots
+    clips/     -- alert evidence videos, WebM (AlertClip.file_name)
     faces/     -- cropped face thumbnails (FaceEmbedding.image_file)
 
-File names are always generated here (random hex + .jpg), never taken
+File names are always generated here (random hex + extension), never taken
 from the client, and every lookup re-checks that pattern, so a stored
 name can't be used for path traversal.
 """
@@ -19,10 +20,10 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-Kind = Literal["evidence", "faces"]
+Kind = Literal["evidence", "faces", "clips"]
 
 _DEFAULT_ROOT = Path(__file__).resolve().parents[2] / "media"
-_NAME_PATTERN = re.compile(r"^[0-9a-f]{32}\.jpg$")
+_NAME_PATTERN = re.compile(r"^[0-9a-f]{32}\.(jpg|webm)$")
 
 
 def media_root() -> Path:
@@ -36,9 +37,10 @@ def _dir(kind: Kind) -> Path:
     return path
 
 
-def save(kind: Kind, jpeg: bytes) -> str:
-    name = f"{uuid.uuid4().hex}.jpg"
-    (_dir(kind) / name).write_bytes(jpeg)
+def save(kind: Kind, data: bytes) -> str:
+    ext = "webm" if kind == "clips" else "jpg"
+    name = f"{uuid.uuid4().hex}.{ext}"
+    (_dir(kind) / name).write_bytes(data)
     return name
 
 

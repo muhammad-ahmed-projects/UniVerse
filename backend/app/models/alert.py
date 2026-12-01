@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, ForeignKey, String, func
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
@@ -38,11 +38,33 @@ class Alert(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    clip: Mapped["AlertClip | None"] = relationship(
+        back_populates="alert", lazy="selectin", uselist=False, cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class AlertClip(Base):
+    """An alert's evidence video: a few seconds before and after it fired.
+    Files are under MEDIA_DIR/clips/ (video) and MEDIA_DIR/evidence/ (poster).
+    """
+
+    __tablename__ = "alert_clips"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    alert_id: Mapped[int] = mapped_column(ForeignKey("alerts.id", ondelete="CASCADE"), unique=True, nullable=False)
+    file_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    poster_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    duration_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    # Where in the clip the alert fired.
+    event_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    alert: Mapped[Alert] = relationship(back_populates="clip")
 
 
 class AlertImage(Base):
-    """An evidence snapshot for an alert (the annotated camera frame at, and
-    shortly after, the moment the alert fired). The JPEG lives on disk under
+    """An evidence snapshot. New alerts get an AlertClip instead; these rows
+    belong to alerts raised before clips existed. The JPEG lives on disk under
     MEDIA_DIR/evidence/; this row holds only its generated file name.
     """
 
