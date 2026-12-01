@@ -1019,6 +1019,11 @@ at 4.9 s) for 11.2 s of activity, visible within 0.5 s of the activity being
 closed; the timeline jumps to each detection; Stop mid-activity took 0.7 s and
 still saved the video.
 
+**Different kinds stay separate** (added after a review of the first version, in
+which a fall during loitering was only a timeline entry): entry + loitering are
+one activity, the tampering types are one, every other type and each blocked
+person is its own. pytest 133/133, E2E 17/17 again.
+
 **Consequence for the review figures:** precision and false-alarm rate now
 count activities, not single detections. Not yet checked with the physical
 camera.

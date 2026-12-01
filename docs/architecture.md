@@ -134,8 +134,11 @@ and between equals the first keeps it until it's silent for 3 s.
 
 ## Activities and evidence clips
 
-Detections less than 10 seconds apart on one camera are one activity: one
-alert and one video (`BackendClient.post_alert`). The first detection raises
+Detections of the same kind less than 10 seconds apart are one activity: one
+alert and one video (`BackendClient.post_alert`). Restricted-area entry and
+loitering are one kind, and so are the tampering types. Any other type (and
+each blocked person) is its own activity, so a fall during loitering gets its
+own alert, notification and video. The first detection raises
 the alert at once. Later ones are added to its timeline
 (`POST /alerts/{id}/events`); a more serious one becomes the alert's type and
 priority. While something is still going on (someone in the restricted area,
