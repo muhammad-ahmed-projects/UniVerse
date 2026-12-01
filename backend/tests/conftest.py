@@ -84,6 +84,7 @@ def _schema() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _clean_tables() -> Iterator[None]:
     camera_runner.command_builder = fake_command
+    camera_runner.stop_grace = 0.0  # the fake scripts don't listen
     yield
     for run in camera_runner.all():
         camera_runner.forget(run.camera_id)

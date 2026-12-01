@@ -142,7 +142,14 @@ def incident_report_pdf(
             generated_by=actor.username,
             generated_at=datetime.now(UTC),
             alerts=[
-                incident_report.AlertRow(a.alert_type, a.message, a.triggered_at, a.review_status or "not reviewed")
+                incident_report.AlertRow(
+                    a.alert_type,
+                    a.message,
+                    a.triggered_at,
+                    a.review_status or "not reviewed",
+                    a.ended_at,
+                    len(a.events or [1]),
+                )
                 for a in incident.alerts
             ],
             photos=photos,

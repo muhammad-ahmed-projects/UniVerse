@@ -15,8 +15,10 @@ import logging
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import uuid
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -29,6 +31,9 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 SCRIPTS = ("roi_loitering", "tamper_detection", "face_recognition", "camera_health")
 LOG_LINES = 200
 STOP_TIMEOUT_SECONDS = 5.0
+# How long a script may take to save the running activity's video when asked to stop.
+STOP_GRACE_SECONDS = 15.0
+STOP_FILE_ENV = "UNIVERSE_STOP_FILE"  # read by ai/prototypes/backend_client.py
 
 CommandBuilder = Callable[[str, int, str], list[str]]
 
@@ -59,6 +64,7 @@ class ScriptProcess:
     name: str
     process: subprocess.Popen
     started_at: datetime
+    stop_file: Path
     stopped_by_user: bool = False
 
     @property
@@ -89,6 +95,7 @@ class RunnerError(Exception):
 class CameraRunner:
     def __init__(self, command_builder: CommandBuilder = default_command) -> None:
         self.command_builder = command_builder
+        self.stop_grace = STOP_GRACE_SECONDS
         self._runs: dict[int, CameraRun] = {}
         self._lock = threading.Lock()
         # Called (from a watcher thread) when every script of a camera has
@@ -118,6 +125,7 @@ class CameraRunner:
 
         run.log.append(f"{_now()} starting {', '.join(scripts)} on source {_safe_source(source)}")
         for name in scripts:
+            stop_file = Path(tempfile.gettempdir()) / f"universe-stop-{uuid.uuid4().hex}"
             process = subprocess.Popen(
                 self.command_builder(name, camera_id, source),
                 cwd=BACKEND_DIR,
@@ -127,22 +135,31 @@ class CameraRunner:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                env={**os.environ, "PYTHONIOENCODING": "utf-8", STOP_FILE_ENV: str(stop_file)},
                 # No console window per script on Windows.
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            script = ScriptProcess(name=name, process=process, started_at=datetime.now(UTC))
+            script = ScriptProcess(name=name, process=process, started_at=datetime.now(UTC), stop_file=stop_file)
             run.scripts.append(script)
             threading.Thread(target=self._pump_output, args=(run, script), daemon=True).start()
         return run
 
-    def stop(self, camera_id: int) -> CameraRun | None:
+    def stop(self, camera_id: int, grace: float | None = None) -> CameraRun | None:
+        """Ask the scripts to finish (they save the running activity's video);
+        after `grace` seconds, kill the ones still running."""
         run = self._runs.get(camera_id)
         if run is None:
             return None
+        grace = self.stop_grace if grace is None else grace
         for script in run.scripts:
             if script.running:
                 script.stopped_by_user = True
+                script.stop_file.touch()
+        deadline = time.monotonic() + grace
+        while run.running and time.monotonic() < deadline:
+            time.sleep(0.1)
+        for script in run.scripts:
+            if script.running:
                 script.process.terminate()
         deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
         for script in run.scripts:
@@ -151,16 +168,17 @@ class CameraRunner:
             except subprocess.TimeoutExpired:
                 script.process.kill()
                 script.process.wait()
+            script.stop_file.unlink(missing_ok=True)
         run.log.append(f"{_now()} stopped from the dashboard")
         return run
 
     def forget(self, camera_id: int) -> None:
-        self.stop(camera_id)
+        self.stop(camera_id, grace=0)  # the camera and its alerts are being deleted
         self._runs.pop(camera_id, None)
 
     def stop_all(self) -> None:
         for camera_id in list(self._runs):
-            self.stop(camera_id)
+            self.stop(camera_id, grace=0)  # the API is going down, so it can't take a video
 
     def _pump_output(self, run: CameraRun, script: ScriptProcess) -> None:
         """Copies a script's output into the camera's log, then records its exit."""

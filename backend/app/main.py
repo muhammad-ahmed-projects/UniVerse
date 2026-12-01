@@ -37,6 +37,11 @@ def _run_retention() -> None:
         retention.purge(db)
 
 
+def _end_stale_alerts() -> None:
+    with SessionLocal() as db:
+        runners_api.end_ongoing_alerts(db)
+
+
 async def _retention_loop() -> None:
     """Evidence retention runs at startup and then every few hours."""
     while True:
@@ -50,6 +55,7 @@ async def _retention_loop() -> None:
 @contextlib.asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     runners_api.event_loop = asyncio.get_running_loop()
+    await run_in_threadpool(_end_stale_alerts)
     task = asyncio.create_task(_retention_loop())
     yield
     task.cancel()

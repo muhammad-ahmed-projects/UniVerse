@@ -19,10 +19,12 @@ import argparse
 import logging
 import os
 import queue
+import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 import cv2
@@ -33,9 +35,8 @@ from dotenv import load_dotenv
 from app.ai.prototypes.evidence_clip import (
     CLIP_JPEG_QUALITY,
     CLIP_MAX_WIDTH,
+    ClipWriter,
     FrameBuffer,
-    encode_webm,
-    select_frames,
 )
 
 load_dotenv()
@@ -48,7 +49,11 @@ STREAM_JPEG_QUALITY = 70
 STREAM_CONFLICT_BACKOFF_SECONDS = 2.0
 # Frames per second kept for evidence clips (detection is usually slower than this).
 BUFFER_MAX_FPS = 10.0
-CLIP_UPLOAD_TIMEOUT_SECONDS = 30.0
+CLIP_UPLOAD_TIMEOUT_SECONDS = 120.0
+# The same detection again within this time isn't listed twice in the activity's timeline.
+REPEAT_SECONDS = 5.0
+# Set by the API for scripts it starts: when this file appears, finish the video and exit.
+STOP_FILE_ENV = "UNIVERSE_STOP_FILE"
 # While frames flow, refresh the camera's "online" status and last_seen_at this often.
 HEARTBEAT_SECONDS = 10.0
 
@@ -62,10 +67,19 @@ def encode_jpeg(frame: np.ndarray, max_width: int, quality: int) -> bytes | None
 
 
 @dataclass
-class _ClipJob:
-    alert_id: int
-    event_at: float  # time.monotonic()
-    due_at: float  # when the "after" part is complete
+class _Activity:
+    """Everything detected without a long enough pause in between: one alert, one
+    video. Times are time.monotonic(). `writer` belongs to the media thread."""
+
+    alert: dict
+    alert_type: str
+    priority: str
+    message: str
+    started_at: float
+    last_at: float
+    recorded_to: float
+    sent: dict[tuple[str, str], float] = field(default_factory=dict)
+    writer: ClipWriter = field(default_factory=ClipWriter)
 
 
 class BackendClient:
@@ -80,6 +94,8 @@ class BackendClient:
         stream_priority: int = 1,
         clip_before: float = 5.0,
         clip_after: float = 5.0,
+        activity_gap: float = 10.0,
+        max_video: float = 300.0,
         timeout: float = 5.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -90,6 +106,8 @@ class BackendClient:
         self.stream_priority = stream_priority
         self.clip_before = clip_before
         self.clip_after = clip_after
+        self.activity_gap = max(activity_gap, clip_after)
+        self.max_video = max_video
         self._username = username
         self._password = password
         # requests.Session isn't thread-safe: one per thread.
@@ -101,7 +119,10 @@ class BackendClient:
         self._cond = threading.Condition()
         self._latest_frame: np.ndarray | None = None
         self._latest_seq = 0
-        self._clip_jobs: list[_ClipJob] = []
+        self._activity: _Activity | None = None
+        # An activity that reached max_video, and when: if it goes on, it gets a new alert.
+        self._cut: tuple[_Activity, float] | None = None
+        self._media: queue.SimpleQueue[Callable[[], None] | None] = queue.SimpleQueue()
         self._tasks: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
         self._stopping = False
         self._last_warning: dict[str, float] = {}
@@ -187,11 +208,23 @@ class BackendClient:
         extra_data: dict | None = None,
         evidence: bool = True,
     ) -> dict | None:
-        """Raise an alert. With evidence=True, a video of the frames passed to
-        publish_frame, from `clip_before` seconds before now to `clip_after`
-        seconds after, is attached to it once it's recorded.
+        """Report a detection. With evidence=True it belongs to an activity: the
+        first detection raises the alert, later ones are added to that alert until
+        nothing has been detected for `activity_gap` seconds. Then one video, from
+        `clip_before` seconds before the activity to `clip_after` seconds after it,
+        is attached to the alert.
         """
+        recorded = evidence and self.clip_before + self.clip_after > 0
         event_at = time.monotonic()
+        if recorded:
+            with self._cond:
+                if self._stopping:
+                    return None
+                activity = self._activity
+                if activity is not None:
+                    activity.last_at = event_at
+                    self._add_to_activity(activity, event_at, alert_type, priority, message)
+                    return activity.alert
         # Mid-loop call: a backend restart or network blip must not kill the
         # detection loop, so log and carry on (the console print still records it).
         try:
@@ -204,15 +237,56 @@ class BackendClient:
                     "priority": priority,
                     "message": message,
                     "extra_data": extra_data,
+                    "ongoing": recorded,
                 },
             )
         except requests.RequestException as exc:
             logger.warning("posting %s alert for camera %s failed: %s", alert_type, self.camera_id, exc)
             return None
-        if evidence and self.clip_before + self.clip_after > 0:
+        if recorded:
             with self._cond:
-                self._clip_jobs.append(_ClipJob(alert["id"], event_at, event_at + self.clip_after))
+                self._cut = None
+                self._activity = _Activity(
+                    alert=alert,
+                    alert_type=alert_type,
+                    priority=priority,
+                    message=message,
+                    started_at=event_at,
+                    last_at=event_at,
+                    recorded_to=event_at - self.clip_before,
+                    sent={(alert_type, message): event_at},
+                )
         return alert
+
+    def _add_to_activity(self, activity: _Activity, at: float, alert_type: str, priority: str, message: str) -> None:
+        """Queue a timeline entry. Called with the lock held."""
+        key = (alert_type, message)
+        if at - activity.sent.get(key, float("-inf")) < REPEAT_SECONDS:
+            return
+        activity.sent[key] = at
+        path = f"/alerts/{activity.alert['id']}/events"
+        body = {
+            "alert_type": alert_type,
+            "priority": priority,
+            "message": message,
+            "at_seconds": round(at - activity.started_at, 1),
+        }
+        self._media.put(partial(self._post_media, path, body))
+
+    def keep_activity(self) -> None:
+        """Call every frame while what was detected is still going on (e.g. someone
+        is still in the restricted area), so the activity's video keeps recording."""
+        now = time.monotonic()
+        with self._cond:
+            if self._activity is not None:
+                self._activity.last_at = now
+                return
+            if self._cut is None or self._stopping:
+                return
+            (activity, cut_at), self._cut = self._cut, None
+        if now - cut_at < self.activity_gap:
+            message = activity.message.removeprefix("Still going on: ")
+            self.post_alert(activity.alert_type, activity.priority, f"Still going on: {message}")
 
     def publish_frame(self, frame: np.ndarray) -> None:
         """Hand the latest annotated frame to the worker threads (live view + clips).
@@ -238,7 +312,7 @@ class BackendClient:
             self._cond.notify()
 
     def close(self) -> None:
-        """Upload pending clips with what was recorded so far, then stop the threads."""
+        """Upload the running activity's video as recorded so far, then stop the threads."""
         with self._cond:
             self._stopping = True
             self._cond.notify_all()
@@ -248,53 +322,80 @@ class BackendClient:
     # ---- Background worker ------------------------------------------------
 
     def _run_recorder(self) -> None:
-        # Slack, so a job cut a little late still has its "before" frames.
-        buffer = FrameBuffer(self.clip_before + self.clip_after + 5.0)
+        # Frames after the last detection wait in the buffer until either the activity
+        # goes on (they belong in the video) or it ends (only `clip_after` of them do).
+        buffer = FrameBuffer(self.clip_before + self.activity_gap + 5.0)
         last_seq, next_frame_at = 0, 0.0
-        uploads: queue.SimpleQueue[tuple[_ClipJob, list[tuple[float, bytes]]] | None] = queue.SimpleQueue()
-        # Encoding and uploading takes a second or two: not on the recording thread.
-        uploader = threading.Thread(target=self._run_uploader, args=(uploads,), name="universe-upload", daemon=True)
-        uploader.start()
+        # Encoding and uploading: not on the recording thread, which must not miss frames.
+        media = threading.Thread(target=self._run_media, name="universe-upload", daemon=True)
+        media.start()
         while True:
             with self._cond:
                 self._cond.wait(timeout=0.05)
                 now = time.monotonic()
                 frame, seq, stopping = self._latest_frame, self._latest_seq, self._stopping
-                due = [j for j in self._clip_jobs if stopping or now >= j.due_at]
-                for job in due:
-                    self._clip_jobs.remove(job)
+                activity = self._activity
+                ended, until = False, 0.0
+                if activity is not None:
+                    until = min(activity.last_at + self.clip_after, now)
+                    too_long = now - activity.started_at >= self.max_video
+                    ended = stopping or too_long or now - activity.last_at >= self.activity_gap
+                    if ended:
+                        self._activity = None
+                        self._cut = (activity, now) if too_long else None
             if frame is not None and seq != last_seq and now >= next_frame_at:
                 last_seq, next_frame_at = seq, now + 1.0 / BUFFER_MAX_FPS
                 jpeg = encode_jpeg(frame, CLIP_MAX_WIDTH, CLIP_JPEG_QUALITY)
                 if jpeg is not None:
                     buffer.add(now, jpeg)
-            for job in due:
-                start, end = job.event_at - self.clip_before, min(job.due_at, now)
-                uploads.put((job, select_frames(buffer.between(start, end), start, end)))
+            if activity is not None:
+                for at, jpeg in buffer.between(activity.recorded_to, until):
+                    activity.recorded_to = at + 1e-6
+                    self._media.put(partial(activity.writer.add, at, jpeg))
+                if ended:
+                    self._media.put(partial(self._finish_activity, activity, until))
             if stopping:
-                uploads.put(None)
-                uploader.join(timeout=CLIP_UPLOAD_TIMEOUT_SECONDS + 5)
+                self._media.put(None)
+                media.join(timeout=CLIP_UPLOAD_TIMEOUT_SECONDS)
                 return
 
-    def _run_uploader(self, uploads: "queue.SimpleQueue[tuple[_ClipJob, list[tuple[float, bytes]]] | None]") -> None:
-        while (item := uploads.get()) is not None:
-            job, slots = item
-            webm = encode_webm([jpeg for _, jpeg in slots])
-            if webm is None:
-                self._warn("clip", "no video recorded for alert %s", job.alert_id)
-                continue
+    def _run_media(self) -> None:
+        """Encodes frames and sends timeline entries and videos, in order."""
+        while (job := self._media.get()) is not None:
             try:
-                resp = self._send(
-                    "POST",
-                    f"/alerts/{job.alert_id}/clip",
-                    session=self._clip_session,
-                    files={"file": ("clip.webm", webm, "video/webm")},
-                    data={"event_seconds": round(max(job.event_at - slots[0][0], 0.0), 2)},
-                    timeout=CLIP_UPLOAD_TIMEOUT_SECONDS,  # the server decodes the clip to check it
-                )
-                resp.raise_for_status()
+                job()
             except requests.RequestException as exc:
-                self._warn("clip", "evidence clip for alert %s failed: %s", job.alert_id, exc)
+                self._warn("media", "sending activity data for camera %s failed: %s", self.camera_id, exc)
+            except (cv2.error, OSError) as exc:
+                self._warn("video", "recording the video for camera %s failed: %s", self.camera_id, exc)
+
+    def _post_media(self, path: str, body: dict) -> None:
+        self._send("POST", path, session=self._clip_session, json=body).raise_for_status()
+
+    def _finish_activity(self, activity: _Activity, until: float) -> None:
+        alert_id = activity.alert["id"]
+        try:
+            self._post_media(
+                f"/alerts/{alert_id}/end", {"duration_seconds": round(activity.last_at - activity.started_at, 1)}
+            )
+        except requests.RequestException as exc:
+            self._warn("end", "ending alert %s failed: %s", alert_id, exc)
+        video = activity.writer.finish(until)
+        if video is None:
+            self._warn("clip", "no video recorded for alert %s", alert_id)
+            return
+        data, ext = video
+        assert activity.writer.first_at is not None
+        resp = self._send(
+            "POST",
+            f"/alerts/{alert_id}/clip",
+            session=self._clip_session,
+            files={"file": (f"clip{ext}", data, f"video/{ext[1:]}")},
+            data={"event_seconds": round(max(activity.started_at - activity.writer.first_at, 0.0), 2)},
+            timeout=CLIP_UPLOAD_TIMEOUT_SECONDS,  # the server decodes the clip to check it
+        )
+        resp.raise_for_status()
+        print(f"Video saved for alert {alert_id}", flush=True)
 
     def _run_worker(self) -> None:
         last_streamed_seq = 0
@@ -386,9 +487,18 @@ def add_backend_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--stream-fps", type=float, default=5.0, help="Live-view frames per second sent to the dashboard (0 = off)"
     )
-    parser.add_argument("--clip-before", type=float, default=5.0, help="Seconds of video kept from before an alert")
+    parser.add_argument("--clip-before", type=float, default=5.0, help="Seconds of video kept from before an activity")
     parser.add_argument(
-        "--clip-after", type=float, default=5.0, help="Seconds of video recorded after an alert (both 0 = no clip)"
+        "--clip-after", type=float, default=5.0, help="Seconds of video recorded after an activity (both 0 = no clip)"
+    )
+    parser.add_argument(
+        "--activity-gap",
+        type=float,
+        default=10.0,
+        help="Detections less than this many seconds apart are one activity: one alert, one video",
+    )
+    parser.add_argument(
+        "--max-video", type=float, default=300.0, help="Longest video in seconds; a longer activity gets a new alert"
     )
 
 
@@ -404,7 +514,7 @@ def build_client(args: argparse.Namespace, source_name: str, stream_priority: in
             "or set UNIVERSE_API_USERNAME / UNIVERSE_API_PASSWORD"
         )
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    return BackendClient(
+    client = BackendClient(
         args.api_base,
         args.api_username,
         args.api_password,
@@ -414,4 +524,21 @@ def build_client(args: argparse.Namespace, source_name: str, stream_priority: in
         stream_priority=stream_priority,
         clip_before=min(max(args.clip_before, 0.0), 25.0),
         clip_after=min(max(args.clip_after, 0.0), 25.0),
+        activity_gap=min(max(args.activity_gap, 1.0), 60.0),
+        # The API accepts videos up to 360 s, "before" and "after" included.
+        max_video=min(max(args.max_video, 10.0), 300.0),
     )
+    stop_file = os.getenv(STOP_FILE_ENV)
+    if stop_file:
+        threading.Thread(target=_exit_when_asked, args=(client, stop_file), daemon=True).start()
+    return client
+
+
+def _exit_when_asked(client: BackendClient, stop_file: str) -> None:
+    """Windows can only kill a process outright, which would lose the running
+    activity's video. So the API asks by creating a file, and waits."""
+    while not os.path.exists(stop_file):
+        time.sleep(0.2)
+    client.close()
+    sys.stdout.flush()
+    os._exit(0)

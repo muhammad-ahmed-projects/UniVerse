@@ -1,12 +1,14 @@
 """Start/stop a camera's AI scripts from the dashboard (services/camera_runner.py)."""
 
 import asyncio
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_role
 from app.db.session import SessionLocal, get_db
+from app.models.alert import Alert
 from app.models.camera import Camera, CameraStatus
 from app.models.user import User, UserRole
 from app.schemas.runner import RunnerOut, RunnerScriptOut, RunnerStart
@@ -67,6 +69,15 @@ def _set_status(camera_id: int, new_status: CameraStatus) -> dict | None:
         return {"type": "camera_status", "camera_id": camera_id, "status": new_status.value}
 
 
+def end_ongoing_alerts(db: Session, camera_id: int | None = None) -> None:
+    """Nothing is watching any more: alerts whose script died mid-activity are over."""
+    query = db.query(Alert).filter(Alert.ongoing)
+    if camera_id is not None:
+        query = query.filter(Alert.camera_id == camera_id)
+    query.update({Alert.ongoing: False, Alert.ended_at: datetime.now(UTC)}, synchronize_session=False)
+    db.commit()
+
+
 def _runner_message(camera_id: int, running: bool) -> dict:
     return {"type": "camera_runner", "camera_id": camera_id, "running": running}
 
@@ -75,6 +86,8 @@ def on_all_scripts_exited(camera_id: int) -> None:
     """Runs on a watcher thread when a camera's scripts all stopped on their
     own (camera unreachable, crash, video file ended): the feed is gone, so
     the camera is offline. Dashboards are told on the API's event loop."""
+    with SessionLocal() as db:
+        end_ongoing_alerts(db, camera_id)
     messages = [_runner_message(camera_id, running=False)]
     status_message = _set_status(camera_id, CameraStatus.OFFLINE)
     if status_message:
@@ -136,6 +149,7 @@ def stop_runner(
     its status becomes "unknown" (not "offline": the camera itself may be fine)."""
     camera = _get_camera_or_404(camera_id, db)
     run = camera_runner.stop(camera.id)
+    end_ongoing_alerts(db, camera.id)
     audit.log(actor, "monitoring.stop", "camera", camera.id, commit=True)
     background_tasks.add_task(manager.broadcast, _runner_message(camera.id, running=False))
     if run is not None:

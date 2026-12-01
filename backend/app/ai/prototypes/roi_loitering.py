@@ -189,6 +189,13 @@ def run(args: argparse.Namespace) -> None:
         )
 
         if client is not None:
+            # An unattended bag isn't in this list: it can stay for hours.
+            if (
+                rules.in_crowd
+                or any(track_state[tid]["inside"] for tid in people_boxes)
+                or any(rules.person_label(tid) for tid in people_boxes)
+            ):
+                client.keep_activity()
             client.publish_frame(frame)
 
         if out_dir and frame_idx % args.frame_sample_every == 0:

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
@@ -13,6 +13,8 @@ from app.models.user import User, UserRole
 from app.schemas.alert import (
     AlertClipOut,
     AlertCreate,
+    AlertEnd,
+    AlertEvent,
     AlertOut,
     AlertReview,
     ReviewCounts,
@@ -24,6 +26,10 @@ from app.services.audit import Auditor, get_auditor
 from app.services.ws_manager import manager
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
+
+# Timeline entries kept per alert; an activity this busy is clear without more.
+MAX_EVENTS = 200
+scripts_only = Depends(require_role(UserRole.ADMIN, UserRole.AI_SERVICE))
 
 
 @router.get("", response_model=list[AlertOut], dependencies=[Depends(get_current_user)])
@@ -101,6 +107,11 @@ def create_alert(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="camera_id does not exist")
 
     alert = Alert(**payload.model_dump())
+    if payload.ongoing:
+        first = AlertEvent(
+            alert_type=payload.alert_type, priority=payload.priority, message=payload.message, at_seconds=0
+        )
+        alert.events = [first.model_dump()]
     db.add(alert)
     db.commit()
     db.refresh(alert)
@@ -115,12 +126,68 @@ def create_alert(
             "priority": alert.priority,
             "message": alert.message,
             "triggered_at": alert.triggered_at.isoformat(),
+            "ongoing": alert.ongoing,
         },
     )
     if notifier.wants(alert.priority):
-        when = alert.triggered_at.astimezone().strftime("%d %b %Y, %H:%M:%S")
-        text = notifier.alert_text(alert.alert_type, alert.priority, alert.message, camera.name, when)
-        background_tasks.add_task(notifier.send_text, text)
+        _notify_phone(alert, camera.name, background_tasks)
+    return alert
+
+
+def _notify_phone(alert: Alert, camera_name: str, background_tasks: BackgroundTasks) -> None:
+    when = alert.triggered_at.astimezone().strftime("%d %b %Y, %H:%M:%S")
+    text = notifier.alert_text(alert.alert_type, alert.priority, alert.message, camera_name, when)
+    background_tasks.add_task(notifier.send_text, text)
+
+
+def _locked_or_404(alert_id: int, db: Session) -> Alert:
+    alert = db.query(Alert).filter(Alert.id == alert_id).with_for_update().first()
+    if alert is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found")
+    return alert
+
+
+def _broadcast_update(alert: Alert, background_tasks: BackgroundTasks) -> None:
+    message = {"type": "alert_update", "alert": AlertOut.model_validate(alert).model_dump(mode="json")}
+    background_tasks.add_task(manager.broadcast, message)
+
+
+@router.post("/{alert_id}/events", response_model=AlertOut, dependencies=[scripts_only])
+def add_alert_event(
+    alert_id: int, payload: AlertEvent, background_tasks: BackgroundTasks, db: Session = Depends(get_db)
+) -> Alert:
+    """Another detection in the same activity. A more serious one becomes the
+    alert's type, priority and message."""
+    alert = _locked_or_404(alert_id, db)
+    events = alert.events or []
+    if len(events) < MAX_EVENTS:
+        alert.events = [*events, payload.model_dump()]
+    if notifier.PRIORITIES[payload.priority] > notifier.PRIORITIES.get(alert.priority, 0):
+        notified = notifier.wants(alert.priority)
+        alert.alert_type, alert.priority, alert.message = payload.alert_type, payload.priority, payload.message
+        # "False alarm" was said about something less serious: ask again.
+        if alert.review_status == "false_alarm":
+            alert.review_status = alert.reviewed_by = alert.reviewed_at = None
+        if not notified and notifier.wants(alert.priority):
+            camera = db.get(Camera, alert.camera_id)
+            _notify_phone(alert, camera.name if camera else f"#{alert.camera_id}", background_tasks)
+    db.commit()
+    db.refresh(alert)
+    _broadcast_update(alert, background_tasks)
+    return alert
+
+
+@router.post("/{alert_id}/end", response_model=AlertOut, dependencies=[scripts_only])
+def end_alert(
+    alert_id: int, payload: AlertEnd, background_tasks: BackgroundTasks, db: Session = Depends(get_db)
+) -> Alert:
+    """The activity is over; its video follows."""
+    alert = _locked_or_404(alert_id, db)
+    alert.ongoing = False
+    alert.ended_at = alert.triggered_at + timedelta(seconds=payload.duration_seconds)
+    db.commit()
+    db.refresh(alert)
+    _broadcast_update(alert, background_tasks)
     return alert
 
 
@@ -161,7 +228,7 @@ def review_alert(
     "/{alert_id}/clip",
     response_model=AlertClipOut,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_role(UserRole.ADMIN, UserRole.AI_SERVICE))],
+    dependencies=[scripts_only],
 )
 def upload_alert_clip(
     alert_id: int,
@@ -170,8 +237,8 @@ def upload_alert_clip(
     event_seconds: float = Form(ge=0, le=clips.MAX_CLIP_SECONDS, allow_inf_nan=False),
     db: Session = Depends(get_db),
 ) -> AlertClip:
-    """Attach the evidence video to an alert (sent by the detection scripts a
-    few seconds after the alert, once the "after" part is recorded)."""
+    """Attach the evidence video to an alert (sent by the detection scripts once
+    the activity is over)."""
     # Decoding takes a while, so it happens before the row lock.
     data = clips.read_upload(file)
     info = clips.inspect(data, event_seconds)
@@ -183,7 +250,7 @@ def upload_alert_clip(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This alert already has a clip")
 
     poster_name = media_store.save("evidence", images.encode_jpeg(info.poster))
-    file_name = media_store.save("clips", data)
+    file_name = media_store.save("clips", data, clips.extension(data) or "webm")
     clip = AlertClip(
         alert_id=alert.id,
         file_name=file_name,
@@ -216,24 +283,25 @@ def upload_alert_clip(
     return clip
 
 
-def _clip_file(kind: media_store.Kind, alert_id: int, db: Session, media_type: str) -> FileResponse:
+def _clip_file(kind: media_store.Kind, alert_id: int, db: Session) -> FileResponse:
     clip = db.query(AlertClip).filter(AlertClip.alert_id == alert_id).first()
     name = None if clip is None else clip.file_name if kind == "clips" else clip.poster_name
     path = media_store.path_for(kind, name) if name else None
     if path is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clip not found")
+    media_type = {".jpg": "image/jpeg", ".mp4": "video/mp4"}.get(path.suffix, "video/webm")
     return FileResponse(path, media_type=media_type, headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.get("/{alert_id}/clip", response_class=FileResponse, dependencies=[Depends(get_current_user)])
 def get_alert_clip(alert_id: int, db: Session = Depends(get_db)) -> FileResponse:
-    return _clip_file("clips", alert_id, db, "video/webm")
+    return _clip_file("clips", alert_id, db)
 
 
 @router.get("/{alert_id}/clip/poster", response_class=FileResponse, dependencies=[Depends(get_current_user)])
 def get_alert_clip_poster(alert_id: int, db: Session = Depends(get_db)) -> FileResponse:
     """The frame at the moment of the alert, used as the thumbnail."""
-    return _clip_file("evidence", alert_id, db, "image/jpeg")
+    return _clip_file("evidence", alert_id, db)
 
 
 @router.get(

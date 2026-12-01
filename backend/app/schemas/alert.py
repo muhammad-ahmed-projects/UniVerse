@@ -13,6 +13,21 @@ class AlertCreate(BaseModel):
     priority: Priority = "medium"
     message: str = Field(min_length=1, max_length=500)
     extra_data: dict | None = None
+    # A detection script sets this: more events may follow, then an end.
+    ongoing: bool = False
+
+
+class AlertEvent(BaseModel):
+    """One detection within an alert's activity."""
+
+    alert_type: str = Field(min_length=1, max_length=50)
+    priority: Priority
+    message: str = Field(min_length=1, max_length=500)
+    at_seconds: float = Field(ge=0, le=86400, allow_inf_nan=False)
+
+
+class AlertEnd(BaseModel):
+    duration_seconds: float = Field(ge=0, le=86400, allow_inf_nan=False)
 
 
 class AlertImageOut(BaseModel):
@@ -34,6 +49,7 @@ class AlertClipOut(BaseModel):
     alert_id: int
     duration_seconds: float
     event_seconds: float
+    events: list[AlertEvent]
     created_at: datetime
 
 
@@ -48,6 +64,9 @@ class AlertOut(BaseModel):
     extra_data: dict | None
     incident_id: int | None
     triggered_at: datetime
+    ongoing: bool
+    ended_at: datetime | None
+    events: list[AlertEvent] | None
     # Snapshots: only alerts raised before clips existed have them.
     images: list[AlertImageOut]
     clip: AlertClipOut | None

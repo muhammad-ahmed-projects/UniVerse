@@ -1,13 +1,15 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, String, func
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, String, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
 
 
 class Alert(Base):
-    """A raw AI-generated event. Alert types are intentionally a free
+    """A raw AI-generated activity: one detection, or several that followed each
+    other closely (then alert_type/priority/message are those of the most serious
+    one, and `events` lists them all). Alert types are intentionally a free
     string (not a DB enum) so new detection types can be added without a
     migration. Types the AI scripts emit: ROI_ENTRY, LOITERING,
     TAMPER_COVERED, TAMPER_MOVED, TAMPER_DEFOCUSED, CAMERA_OFFLINE,
@@ -25,6 +27,11 @@ class Alert(Base):
     extra_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     incident_id: Mapped[int | None] = mapped_column(ForeignKey("incidents.id", ondelete="SET NULL"), nullable=True)
     triggered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # True while the activity is going on; ended_at is when it was last seen.
+    ongoing: Mapped[bool] = mapped_column(Boolean, server_default=false(), default=False, nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # [{at_seconds (since triggered_at), alert_type, priority, message}]; NULL on older alerts.
+    events: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
     # Human verdict on the detection: "confirmed" (real event) or "false_alarm".
     # NULL = not reviewed yet. Feeds the false-alert rate / precision report.
     review_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
@@ -45,7 +52,7 @@ class Alert(Base):
 
 
 class AlertClip(Base):
-    """An alert's evidence video: a few seconds before and after it fired.
+    """An alert's evidence video: the whole activity, plus a few seconds before and after.
     Files are under MEDIA_DIR/clips/ (video) and MEDIA_DIR/evidence/ (poster).
     """
 
@@ -61,6 +68,11 @@ class AlertClip(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     alert: Mapped[Alert] = relationship(back_populates="clip")
+
+    @property
+    def events(self) -> list[dict]:
+        """The alert's timeline, so a player can jump to each detection."""
+        return self.alert.events or []
 
 
 class AlertImage(Base):

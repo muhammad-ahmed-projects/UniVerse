@@ -253,6 +253,8 @@ def recognize(args: argparse.Namespace, app: FaceAnalysis) -> None:
                 )
 
         if client is not None:
+            if unknown or any(m.blocked for m in matches):
+                client.keep_activity()
             client.publish_frame(frame)
         if out_dir and frame_idx % args.frame_sample_every == 0:
             cv2.imwrite(str(out_dir / f"frame_{frame_idx:04d}.png"), frame)

@@ -8,10 +8,17 @@ import cv2
 import numpy as np
 from fastapi import HTTPException, UploadFile, status
 
-MAX_CLIP_BYTES = 25 * 1024 * 1024
-MAX_CLIP_SECONDS = 60.0
+MAX_CLIP_BYTES = 200 * 1024 * 1024
+MAX_CLIP_SECONDS = 360.0
 # Every WebM (Matroska) file starts with this EBML header.
 WEBM_MAGIC = b"\x1a\x45\xdf\xa3"
+
+
+def extension(data: bytes) -> str | None:
+    if data.startswith(WEBM_MAGIC):
+        return "webm"
+    # MP4: the first box is "ftyp".
+    return "mp4" if data[4:8] == b"ftyp" else None
 
 
 @dataclass
@@ -31,15 +38,15 @@ def read_upload(file: UploadFile) -> bytes:
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=f"Clip is larger than {MAX_CLIP_BYTES // (1024 * 1024)} MB",
         )
-    if not data.startswith(WEBM_MAGIC):
-        raise _bad("File is not a WebM video")
+    if extension(data) is None:
+        raise _bad("File is not an MP4 or WebM video")
     return data
 
 
 def inspect(data: bytes, event_seconds: float) -> ClipInfo:
     """Decode the clip (rejecting anything that isn't really a video) and
     return its length plus the frame at the moment of the event."""
-    fd, path = tempfile.mkstemp(suffix=".webm")
+    fd, path = tempfile.mkstemp(suffix=f".{extension(data)}")
     try:
         with os.fdopen(fd, "wb") as tmp:
             tmp.write(data)
@@ -50,11 +57,13 @@ def inspect(data: bytes, event_seconds: float) -> ClipInfo:
                 raise _bad("Video could not be read")
             poster, frames, target = None, 0, int(event_seconds * fps)
             while True:
-                ok, frame = cap.read()
-                if not ok:
+                if not cap.grab():
                     break
-                if poster is None or frames <= target:
-                    poster = frame
+                # Only the frames up to the event are needed as pictures.
+                if frames <= target:
+                    ok, frame = cap.retrieve()
+                    if ok:
+                        poster = frame
                 frames += 1
                 if frames / fps > MAX_CLIP_SECONDS:
                     raise _bad(f"Clip is longer than {MAX_CLIP_SECONDS:.0f} seconds")

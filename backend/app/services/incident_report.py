@@ -21,6 +21,8 @@ class AlertRow:
     message: str
     triggered_at: datetime
     review: str
+    ended_at: datetime | None = None
+    detections: int = 1
 
 
 @dataclass
@@ -43,6 +45,14 @@ class ReportData:
 
 def when(value: datetime | None) -> str:
     return value.astimezone().strftime("%d %b %Y, %H:%M:%S") if value else "-"
+
+
+def _message(a: AlertRow) -> str:
+    if a.ended_at is None:
+        return a.message
+    seconds = round((a.ended_at - a.triggered_at).total_seconds())
+    lasted = f"{seconds // 60} min {seconds % 60} s" if seconds >= 60 else f"{seconds} s"
+    return f"{a.message} (lasted {lasted}, {a.detections} detection{'s' if a.detections != 1 else ''})"
 
 
 def build(data: ReportData) -> bytes:
@@ -85,7 +95,7 @@ def build(data: ReportData) -> bytes:
     ]
     if data.alerts:
         rows = [[cell(h) for h in ("Time", "Type", "Message", "Review")]]
-        rows += [[cell(when(a.triggered_at)), cell(a.type), cell(a.message), cell(a.review)] for a in data.alerts]
+        rows += [[cell(when(a.triggered_at)), cell(a.type), cell(_message(a)), cell(a.review)] for a in data.alerts]
         story.append(table(rows, [42 * mm, 38 * mm, 62 * mm, 28 * mm], header=True))
     else:
         story.append(Paragraph("This incident was not created from an alert.", body))

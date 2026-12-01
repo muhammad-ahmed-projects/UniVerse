@@ -2,7 +2,7 @@
 
 Files live under MEDIA_DIR (env, default backend/media/, gitignored):
     evidence/  -- JPEGs: clip posters (AlertClip.poster_name) and older alerts' snapshots
-    clips/     -- alert evidence videos, WebM (AlertClip.file_name)
+    clips/     -- alert evidence videos, MP4 or WebM (AlertClip.file_name)
     faces/     -- cropped face thumbnails (FaceEmbedding.image_file)
 
 File names are always generated here (random hex + extension), never taken
@@ -23,7 +23,7 @@ load_dotenv()
 Kind = Literal["evidence", "faces", "clips"]
 
 _DEFAULT_ROOT = Path(__file__).resolve().parents[2] / "media"
-_NAME_PATTERN = re.compile(r"^[0-9a-f]{32}\.(jpg|webm)$")
+_NAME_PATTERN = re.compile(r"^[0-9a-f]{32}\.(jpg|webm|mp4)$")
 
 
 def media_root() -> Path:
@@ -37,8 +37,7 @@ def _dir(kind: Kind) -> Path:
     return path
 
 
-def save(kind: Kind, data: bytes) -> str:
-    ext = "webm" if kind == "clips" else "jpg"
+def save(kind: Kind, data: bytes, ext: Literal["jpg", "webm", "mp4"] = "jpg") -> str:
     name = f"{uuid.uuid4().hex}.{ext}"
     (_dir(kind) / name).write_bytes(data)
     return name

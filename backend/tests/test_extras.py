@@ -12,7 +12,7 @@ from app.db.session import SessionLocal
 from app.models import FaceEmbedding
 from app.services import notifier
 from tests.conftest import auth
-from tests.test_evidence import _upload, webm_bytes
+from tests.test_evidence import _upload, clip_bytes
 
 # ---- Watchlist ----------------------------------------------------------------
 
@@ -137,7 +137,7 @@ def test_only_important_alerts_are_sent(
     assert (method, data["chat_id"]) == ("sendMessage", "42")
     assert "Cam A" in data["text"] and "hello" in data["text"]
     # Photos stay on this computer unless they were switched on.
-    assert _upload(client, ai_service_token, alert_id, webm_bytes(0.5), 0.2).status_code == 201
+    assert _upload(client, ai_service_token, alert_id, clip_bytes(0.5), 0.2).status_code == 201
     assert len(telegram) == 1
 
 
@@ -146,7 +146,7 @@ def test_photo_is_sent_when_switched_on(
 ) -> None:
     monkeypatch.setenv("TELEGRAM_SEND_PHOTO", "true")
     alert_id = _alert(client, ai_service_token, seeded["camera_id"], "high")
-    assert _upload(client, ai_service_token, alert_id, webm_bytes(0.5), 0.2).status_code == 201
+    assert _upload(client, ai_service_token, alert_id, clip_bytes(0.5), 0.2).status_code == 201
     assert [m for m, _ in telegram] == ["sendMessage", "sendPhoto"]
 
 
@@ -188,7 +188,7 @@ def test_telegram_status_and_test_message(
 def test_incident_pdf(client: TestClient, operator_token: str, ai_service_token: str, seeded: dict[str, int]) -> None:
     cam = seeded["camera_id"]
     alert_id = _alert(client, ai_service_token, cam, "medium")
-    assert _upload(client, ai_service_token, alert_id, webm_bytes(0.5), 0.2).status_code == 201
+    assert _upload(client, ai_service_token, alert_id, clip_bytes(0.5), 0.2).status_code == 201
     h = auth(operator_token)
     incident = client.post(
         "/incidents",
