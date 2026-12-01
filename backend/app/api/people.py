@@ -9,7 +9,7 @@ from app.db.session import get_db
 from app.models.camera import Camera
 from app.models.person import FaceEmbedding, Person
 from app.models.user import User, UserRole
-from app.schemas.person import FaceEmbeddingOut, FaceSampleOut, PersonCreate, PersonOut, SightingCreate
+from app.schemas.person import FaceEmbeddingOut, FaceSampleOut, PersonCreate, PersonOut, PersonUpdate, SightingCreate
 from app.services import images, media_store
 from app.services.audit import Auditor, get_auditor
 from app.services.face_encoder import FaceEncoder, get_face_encoder
@@ -69,6 +69,25 @@ def create_person(
     audit.log(actor, "person.create", "person", person.id, name=person.name)
     db.commit()
     db.refresh(person)
+    return person
+
+
+@router.patch("/{person_id}", response_model=PersonOut, dependencies=[admin_only])
+def update_person(
+    person_id: int,
+    payload: PersonUpdate,
+    db: Session = Depends(get_db),
+    actor: User = Depends(get_current_user),
+    audit: Auditor = Depends(get_auditor),
+) -> Person:
+    """Put a person on the watchlist, or take them off it."""
+    person = _get_person_or_404(person_id, db)
+    if person.is_blocked != payload.is_blocked:
+        person.is_blocked = payload.is_blocked
+        action = "person.block" if payload.is_blocked else "person.unblock"
+        audit.log(actor, action, "person", person.id, name=person.name)
+        db.commit()
+        db.refresh(person)
     return person
 
 
@@ -221,10 +240,13 @@ def report_sighting(
 def list_face_embeddings(db: Session = Depends(get_db)) -> list[FaceEmbeddingOut]:
     """Every face sample of every active person, for the recognizer to match against."""
     rows = (
-        db.query(FaceEmbedding, Person.name)
+        db.query(FaceEmbedding, Person.name, Person.is_blocked)
         .join(Person, FaceEmbedding.person_id == Person.id)
         .filter(Person.is_active.is_(True))
         .order_by(FaceEmbedding.id)
         .all()
     )
-    return [FaceEmbeddingOut(person_id=face.person_id, name=name, embedding=face.embedding) for face, name in rows]
+    return [
+        FaceEmbeddingOut(person_id=face.person_id, name=name, is_blocked=blocked, embedding=face.embedding)
+        for face, name, blocked in rows
+    ]

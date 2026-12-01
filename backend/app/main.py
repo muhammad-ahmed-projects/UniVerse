@@ -17,6 +17,7 @@ from app.api.auth import router as auth_router
 from app.api.cameras import router as cameras_router
 from app.api.dashboard import router as dashboard_router
 from app.api.incidents import router as incidents_router
+from app.api.notifications import router as notifications_router
 from app.api.people import embeddings_router
 from app.api.people import router as people_router
 from app.api.users import router as users_router
@@ -85,6 +86,7 @@ app.include_router(embeddings_router)
 app.include_router(alerts_router)
 app.include_router(incidents_router)
 app.include_router(dashboard_router)
+app.include_router(notifications_router)
 app.include_router(ws_router)
 
 

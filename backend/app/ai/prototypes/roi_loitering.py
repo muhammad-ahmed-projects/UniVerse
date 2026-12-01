@@ -20,6 +20,7 @@ the dashboard's Live View; credentials from UNIVERSE_API_USERNAME/PASSWORD):
 
 import argparse
 import time
+from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -27,6 +28,7 @@ import cv2
 from app.ai.prototypes.activity_rules import ActivityRules
 from app.ai.prototypes.backend_client import add_backend_args, build_client
 from app.ai.prototypes.person_detection import PERSON_CLASS_ID, load_model, open_source
+from app.ai.prototypes.schedule import is_active
 
 Roi = tuple[int, int, int, int]
 
@@ -61,11 +63,13 @@ def run(args: argparse.Namespace) -> None:
         "abandoned_seconds": args.abandoned_seconds,
         "fall_seconds": args.fall_seconds,
     }
+    schedule = {"enabled": False, "start": "00:00", "end": "00:00", "days": "0123456"}
     if client is not None:
         settings = client.get_camera_settings()
         roi_str = f"{settings['roi_x1']},{settings['roi_y1']},{settings['roi_x2']},{settings['roi_y2']}"
         loiter_seconds = settings["loiter_seconds"]
         activity = {key: settings[key] for key in activity}
+        schedule = {key: settings[f"schedule_{key}"] for key in schedule}
         print(
             f"Loaded settings from backend for camera {args.camera_id}: roi={roi_str} loiter_seconds={loiter_seconds}"
         )
@@ -104,10 +108,13 @@ def run(args: argparse.Namespace) -> None:
         )[0]
         now = time.time()
 
-        cv2.rectangle(frame, (roi[0], roi[1]), (roi[2], roi[3]), (255, 255, 0), 2)
-        cv2.putText(
-            frame, "restricted area", (roi[0], max(roi[1] - 8, 0)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 1
-        )
+        # Outside its schedule the zone is drawn gray and raises nothing. Someone
+        # already inside when it switches on counts as entering then.
+        zone_on = is_active(datetime.now(), **schedule)
+        zone_color = (255, 255, 0) if zone_on else (128, 128, 128)
+        zone_text = "restricted area" if zone_on else "restricted area (off now)"
+        cv2.rectangle(frame, (roi[0], roi[1]), (roi[2], roi[3]), zone_color, 2)
+        cv2.putText(frame, zone_text, (roi[0], max(roi[1] - 8, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, zone_color, 1)
 
         people_boxes: dict[int, tuple[float, float, float, float]] = {}
         bag_boxes: dict[int, tuple[float, float, float, float]] = {}
@@ -125,7 +132,7 @@ def run(args: argparse.Namespace) -> None:
                     cv2.putText(frame, label, (bx1, max(by1 - 8, 0)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 128, 0), 2)
                     continue
                 people_boxes[tid] = xyxy
-                inside = point_in_roi(box_center(box), roi)
+                inside = zone_on and point_in_roi(box_center(box), roi)
                 state = track_state.setdefault(tid, {"inside": False, "entered_at": None, "loiter_alerted": False})
 
                 x1, y1, x2, y2 = map(int, box.xyxy[0])

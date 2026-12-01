@@ -19,7 +19,7 @@ from app.schemas.alert import (
     ReviewStats,
     ReviewStatsRow,
 )
-from app.services import clips, images, media_store
+from app.services import clips, images, media_store, notifier
 from app.services.audit import Auditor, get_auditor
 from app.services.ws_manager import manager
 
@@ -96,7 +96,8 @@ def create_alert(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> Alert:
-    if db.get(Camera, payload.camera_id) is None:
+    camera = db.get(Camera, payload.camera_id)
+    if camera is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="camera_id does not exist")
 
     alert = Alert(**payload.model_dump())
@@ -116,6 +117,10 @@ def create_alert(
             "triggered_at": alert.triggered_at.isoformat(),
         },
     )
+    if notifier.wants(alert.priority):
+        when = alert.triggered_at.astimezone().strftime("%d %b %Y, %H:%M:%S")
+        text = notifier.alert_text(alert.alert_type, alert.priority, alert.message, camera.name, when)
+        background_tasks.add_task(notifier.send_text, text)
     return alert
 
 
@@ -204,6 +209,10 @@ def upload_alert_clip(
             "clip": AlertClipOut.model_validate(clip).model_dump(mode="json"),
         },
     )
+    if notifier.sends_photos() and notifier.wants(alert.priority):
+        poster = media_store.path_for("evidence", poster_name)
+        if poster is not None:
+            background_tasks.add_task(notifier.send_photo, poster, f"{alert.alert_type}: {alert.message}")
     return clip
 
 

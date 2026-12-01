@@ -11,7 +11,8 @@ class Alert(Base):
     string (not a DB enum) so new detection types can be added without a
     migration. Types the AI scripts emit: ROI_ENTRY, LOITERING,
     TAMPER_COVERED, TAMPER_MOVED, TAMPER_DEFOCUSED, CAMERA_OFFLINE,
-    CAMERA_ONLINE, UNKNOWN_FACE.
+    CAMERA_ONLINE, UNKNOWN_FACE, BLOCKED_PERSON, CROWD, RUNNING,
+    FALL_DETECTED, ABANDONED_OBJECT.
     """
 
     __tablename__ = "alerts"

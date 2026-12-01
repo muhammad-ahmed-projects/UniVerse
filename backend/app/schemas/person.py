@@ -8,6 +8,10 @@ class PersonCreate(BaseModel):
     notes: str | None = Field(default=None, max_length=500)
 
 
+class PersonUpdate(BaseModel):
+    is_blocked: bool
+
+
 class PersonOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -15,6 +19,7 @@ class PersonOut(BaseModel):
     name: str
     notes: str | None
     is_active: bool
+    is_blocked: bool
     created_at: datetime
     face_count: int
     last_seen_at: datetime | None
@@ -38,6 +43,7 @@ class FaceEmbeddingOut(BaseModel):
 
     person_id: int
     name: str
+    is_blocked: bool
     embedding: list[float]
 
 

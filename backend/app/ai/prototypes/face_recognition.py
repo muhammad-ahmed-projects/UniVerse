@@ -60,6 +60,7 @@ class Match:
     name: str
     person_id: int | None  # None for Unknown, and for local (pickle) registrations
     score: float  # best cosine similarity found, even when below threshold
+    blocked: bool = False  # on the watchlist
 
 
 class FaceIndex:
@@ -71,9 +72,16 @@ class FaceIndex:
     pose changes better than averaging the samples together.
     """
 
-    def __init__(self, names: list[str], person_ids: list[int | None], embeddings: list[np.ndarray]) -> None:
+    def __init__(
+        self,
+        names: list[str],
+        person_ids: list[int | None],
+        embeddings: list[np.ndarray],
+        blocked: list[bool] | None = None,
+    ) -> None:
         self.names = names
         self.person_ids = person_ids
+        self.blocked = blocked or [False] * len(names)
         if embeddings:
             matrix = np.asarray(embeddings, dtype=np.float32)
             # Normalize rows, so the dot product below is the cosine similarity.
@@ -87,6 +95,7 @@ class FaceIndex:
             [r["name"] for r in rows],
             [r["person_id"] for r in rows],
             [np.asarray(r["embedding"], dtype=np.float32) for r in rows],
+            [bool(r.get("is_blocked")) for r in rows],
         )
 
     @classmethod
@@ -106,7 +115,7 @@ class FaceIndex:
         score = float(scores[best])
         if score < threshold:
             return Match(UNKNOWN, None, score)
-        return Match(self.names[best], self.person_ids[best], score)
+        return Match(self.names[best], self.person_ids[best], score, self.blocked[best])
 
 
 def register(args: argparse.Namespace, app: FaceAnalysis) -> None:
@@ -192,6 +201,7 @@ def recognize(args: argparse.Namespace, app: FaceAnalysis) -> None:
     last_refresh = time.time()
     last_unknown_alert = float("-inf")
     last_sighting: dict[int, float] = {}
+    last_blocked_alert: dict[str, float] = {}
     while True:
         ok, frame = cap.read()
         if not ok:
@@ -215,6 +225,18 @@ def recognize(args: argparse.Namespace, app: FaceAnalysis) -> None:
                 ):
                     last_sighting[m.person_id] = now
                     client.report_sighting(m.person_id, m.score)
+
+        for m in matches:
+            if m.blocked and now - last_blocked_alert.get(m.name, float("-inf")) >= args.alert_cooldown:
+                last_blocked_alert[m.name] = now
+                print(f"[frame {frame_idx}] ALERT: blocked person {m.name}")
+                if client is not None:
+                    client.post_alert(
+                        "BLOCKED_PERSON",
+                        "high",
+                        f"Blocked person recognized: {m.name}",
+                        extra_data={"frame": frame_idx, "person_id": m.person_id, "similarity": round(m.score, 3)},
+                    )
 
         # No tracking here, so a cooldown (not per-person state) keeps one
         # lingering unknown face from raising an alert every frame.
@@ -257,11 +279,12 @@ def _recognize_frame(frame: np.ndarray, app: FaceAnalysis, index: FaceIndex, thr
         m = index.match(face.normed_embedding, threshold)
         matches.append(m)
         x1, y1, x2, y2 = map(int, face.bbox)
-        color = (0, 255, 0) if m.name != UNKNOWN else (0, 0, 255)
+        color = (0, 255, 0) if m.name != UNKNOWN and not m.blocked else (0, 0, 255)
+        label = f"BLOCKED: {m.name}" if m.blocked else m.name
         cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
         cv2.putText(
             frame,
-            f"{m.name} ({m.score:.2f})",
+            f"{label} ({m.score:.2f})",
             (x1, max(y1 - 8, 0)),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.6,

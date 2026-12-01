@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -10,6 +10,7 @@ from app.models.camera import Camera
 from app.models.incident import Incident
 from app.models.user import User
 from app.schemas.incident import IncidentCreate, IncidentOut, IncidentStatus
+from app.services import incident_report, media_store
 from app.services.audit import Auditor, get_auditor
 from app.services.ws_manager import manager
 
@@ -107,6 +108,56 @@ def create_incident(
         manager.broadcast, {"type": "incident_update", "id": incident.id, "status": incident.status}
     )
     return incident
+
+
+@router.get("/{incident_id}/report.pdf", response_class=Response)
+def incident_report_pdf(
+    incident_id: int,
+    db: Session = Depends(get_db),
+    actor: User = Depends(get_current_user),
+    audit: Auditor = Depends(get_auditor),
+) -> Response:
+    incident = _get_incident_or_404(incident_id, db)
+    camera = db.get(Camera, incident.camera_id)
+
+    def by(user_id: int | None, at: datetime | None) -> str:
+        if at is None:
+            return "Not yet"
+        user = db.get(User, user_id) if user_id else None
+        return f"{incident_report.when(at)} by {user.username if user else 'a deleted user'}"
+
+    names = [c.poster_name for c in incident.clips] + [i.file_name for i in incident.images]
+    photos = [p for name in names[:6] if (p := media_store.path_for("evidence", name)) is not None]
+    pdf = incident_report.build(
+        incident_report.ReportData(
+            incident_id=incident.id,
+            title=incident.title,
+            description=incident.description,
+            camera=f"{camera.name} (#{camera.id})" if camera else f"#{incident.camera_id}",
+            priority=incident.priority,
+            status=incident.status,
+            created_at=incident.created_at,
+            acknowledged=by(incident.acknowledged_by, incident.acknowledged_at),
+            resolved=by(incident.resolved_by, incident.resolved_at),
+            generated_by=actor.username,
+            generated_at=datetime.now(UTC),
+            alerts=[
+                incident_report.AlertRow(a.alert_type, a.message, a.triggered_at, a.review_status or "not reviewed")
+                for a in incident.alerts
+            ],
+            photos=photos,
+            has_video=bool(incident.clips),
+        )
+    )
+    audit.log(actor, "incident.report", "incident", incident.id, commit=True)
+    return Response(
+        pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="incident-{incident.id}.pdf"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.patch("/{incident_id}/acknowledge", response_model=IncidentOut)

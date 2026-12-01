@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class CameraSettingsUpdate(BaseModel):
@@ -17,6 +17,17 @@ class CameraSettingsUpdate(BaseModel):
     running_speed: float = Field(ge=0, le=5, default=0.6)
     abandoned_seconds: float = Field(ge=0, le=3600, default=30.0)
     fall_seconds: float = Field(ge=0, le=60, default=2.0)
+
+    # When the restricted-area rules are on. An end before the start runs past midnight.
+    schedule_enabled: bool = False
+    schedule_start: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$", default="18:00")
+    schedule_end: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$", default="08:00")
+    schedule_days: str = Field(pattern=r"^[0-6]{1,7}$", default="0123456")
+
+    @field_validator("schedule_days")
+    @classmethod
+    def unique_days(cls, value: str) -> str:
+        return "".join(sorted(set(value)))
 
     @model_validator(mode="after")
     def check_roi_ordering(self) -> "CameraSettingsUpdate":

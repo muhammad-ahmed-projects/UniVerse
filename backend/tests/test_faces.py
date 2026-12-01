@@ -63,7 +63,7 @@ def test_register_face_end_to_end(client: TestClient, admin_token: str, encoder:
     assert thumb.headers["cache-control"] == "no-store"
 
     embeddings = client.get("/face-embeddings", headers=auth(admin_token)).json()
-    assert embeddings == [{"person_id": pid, "name": "Aiman", "embedding": [0.1] * 512}]
+    assert embeddings == [{"person_id": pid, "name": "Aiman", "is_blocked": False, "embedding": [0.1] * 512}]
 
 
 @pytest.mark.parametrize(

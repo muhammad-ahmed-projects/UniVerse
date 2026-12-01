@@ -25,6 +25,8 @@ if "test" not in (_test_url.database or ""):
 os.environ["DATABASE_URL"] = _test_url.render_as_string(hide_password=False)
 # Evidence/face files from tests go to a throwaway dir, never backend/media.
 os.environ["MEDIA_DIR"] = tempfile.mkdtemp(prefix="universe_test_media_")
+# A developer's real bot must never get messages from the tests.
+os.environ["TELEGRAM_BOT_TOKEN"] = os.environ["TELEGRAM_CHAT_ID"] = ""
 
 
 def _ensure_test_database() -> None:

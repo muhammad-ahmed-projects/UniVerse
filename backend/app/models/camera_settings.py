@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, func
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, false, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.session import Base
@@ -44,6 +44,13 @@ class CameraSettings(Base):
     abandoned_seconds: Mapped[float] = mapped_column(Float, default=30.0, nullable=False)
     # Seconds a person's box must stay lying-down shaped (after standing) to count as a fall.
     fall_seconds: Mapped[float] = mapped_column(Float, default=2.0, nullable=False)
+
+    # When the restricted-area rules (entry, loitering) are on. Off = always on.
+    schedule_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    schedule_start: Mapped[str] = mapped_column(String(5), default="18:00", server_default="18:00", nullable=False)
+    schedule_end: Mapped[str] = mapped_column(String(5), default="08:00", server_default="08:00", nullable=False)
+    # Weekdays the window starts on, "0" = Monday.
+    schedule_days: Mapped[str] = mapped_column(String(7), default="0123456", server_default="0123456", nullable=False)
 
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
