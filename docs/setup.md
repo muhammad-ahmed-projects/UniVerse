@@ -338,7 +338,8 @@ the **ID** column on the Cameras page. The script logs in with
 and then it:
 - reads its thresholds from the Settings page,
 - streams its annotated video to the **Live View** page,
-- sends real alerts, each with a 10-second evidence video (5 s before, 5 s after).
+- sends real alerts. Detections close together are one alert with one video
+  (5 s before the activity to 5 s after it).
 
 Try it with the dashboard's **Live View** page open in your browser:
 

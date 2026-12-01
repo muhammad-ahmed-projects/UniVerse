@@ -496,6 +496,12 @@ all seven behaviors against the webcam, each one individually testable.
   `POST /alerts/{id}/clip`, `alert_clips`, migration `f7a5b1c4d8e2`);
   older alerts keep their photos. Verified: pytest 101/101, E2E 13/13 with
   the real script on a generated video; a physical-camera check is pending
+- [x] One alert + one video per activity (2026-12-01) — detections < 10 s
+  apart share an alert (timeline, length, most serious type wins) and one
+  video (max 5 min, then a new alert); fixes the missing videos (slow VP8
+  encoder; Stop killed the script). H.264 MP4 via Media Foundation, WebM
+  fallback; migration `b9c7d3e6f0a4`. Verified: pytest 130/130, E2E 17/17
+  on a moving 30 FPS stream; a physical-camera check is pending
 - [x] Watchlist (`BLOCKED_PERSON`), restricted-area schedule, Telegram
   phone alerts (off unless set in `.env`), incident PDF report (2026-12-01,
   team's optional extras) — migration `a8b6c2d5e9f3`, pytest 120/120, E2E

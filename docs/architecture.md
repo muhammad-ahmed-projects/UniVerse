@@ -132,27 +132,35 @@ If several scripts run on one IP camera, one owns the view: a detection
 script (priority 1) wins over `camera_health` (priority 0, raw frames),
 and between equals the first keeps it until it's silent for 3 s.
 
-## Evidence clips
+## Activities and evidence clips
 
-Each alert gets one video: 5 seconds before it and 5 seconds after.
-`backend_client.py` always keeps the last seconds of annotated frames in
-memory, as 640 px JPEGs (`evidence_clip.py`, a few MB). When an alert fires
-the "before" is already there; 5 seconds later both parts are encoded as a
-VP8 WebM and posted to `POST /alerts/{id}/clip`. Detection runs at 1-6 FPS,
-so frames are repeated up to 10 FPS and the clip plays in real time.
-Recording and encoding have their own threads, so the live view and the
-detection loop don't wait. `--clip-before` / `--clip-after` change the
-lengths.
+Detections less than 10 seconds apart on one camera are one activity: one
+alert and one video (`BackendClient.post_alert`). The first detection raises
+the alert at once. Later ones are added to its timeline
+(`POST /alerts/{id}/events`); a more serious one becomes the alert's type and
+priority. While something is still going on (someone in the restricted area,
+camera covered, unknown face in view) the script calls `keep_activity()`
+every frame. After 10 quiet seconds the alert is ended and the video follows.
 
-The backend decodes the upload to check it, cuts the poster (the frame of
-the event), stores both under `MEDIA_DIR` with generated names, and
-broadcasts `alert_clip`: the Alerts page shows "Recording..." and then the
-video, without a refresh. An incident shows its alert's video.
+The video runs from 5 seconds before the activity to 5 seconds after it. The
+script always keeps its last seconds of annotated frames in memory, as 640 px
+JPEGs (`evidence_clip.py`), so the "before" is already there. Frames are
+encoded while the activity lasts, on their own thread, at 10 FPS in real time.
+Windows' Media Foundation H.264 encoder (MP4) is used; where it isn't
+available, OpenCV's VP8 (WebM), which is slower than real time on a 4-core
+laptop. An activity longer than 5 minutes continues in a new alert ("Still
+going on"). `--clip-before`, `--clip-after`, `--activity-gap` and
+`--max-video` change these numbers.
 
-Limits: stopping monitoring within 5 seconds of an alert kills the script
-before the clip is uploaded, so that alert has no video. `CAMERA_OFFLINE`
-alerts have none either. Alerts from before this feature keep their
-snapshots (`alert_images`).
+Stopping monitoring creates a stop file that the script watches: it saves the
+running activity's video and exits. After 15 seconds it is killed. If the
+script crashes or the API stops, the running activity has no video.
+`CAMERA_OFFLINE`/`CAMERA_ONLINE` alerts have none either. Several analyses on
+one camera are separate scripts, so each raises its own alert.
+
+The server checks that an upload is a real video, stores it, cuts the poster
+frame, and broadcasts `alert_clip`: the Alerts page shows "Recording..." and
+then the player, with the timeline of detections to jump to.
 
 Retention (proposal: "configurable retention"): clips and images older than
 `EVIDENCE_RETENTION_DAYS` (default 30) are deleted at startup and every 6

@@ -1000,3 +1000,25 @@ when on) and raised none; PDF downloaded; audit entries; no console errors.
 **Not verified live:** a real Telegram message (needs the team's bot; tests
 use a stand-in and check that the token never reaches the log) and a
 `BLOCKED_PERSON` alert from a real face (the matching is unit-tested).
+
+## One alert and one video per activity (2026-12-01)
+
+**Problem found in real use.** A tamper run on the laptop webcam raised 10
+alerts in 11 seconds and saved no video. Cause: OpenCV's VP8 encoder needed
+12.8 s for 10 s of moving, noisy video (the earlier test used a nearly still
+picture), the 10 clips queued up, and Stop killed the script.
+
+**Fix.** Windows H.264 encoder: 1.2 s for the same video. Detections less than
+10 s apart are one alert with a timeline and one video of the whole activity.
+Stop lets the script save its video first. Migration `b9c7d3e6f0a4`.
+
+**Tests:** pytest 130/130, ruff, build and lint clean, migration round trip.
+Headless Chrome E2E 17/17 with the real `tamper_detection` script on a moving,
+noisy 30 FPS stream: many detections gave one alert; one 21.3 s video (event
+at 4.9 s) for 11.2 s of activity, visible within 0.5 s of the activity being
+closed; the timeline jumps to each detection; Stop mid-activity took 0.7 s and
+still saved the video.
+
+**Consequence for the review figures:** precision and false-alarm rate now
+count activities, not single detections. Not yet checked with the physical
+camera.

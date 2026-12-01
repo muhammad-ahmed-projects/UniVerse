@@ -145,8 +145,10 @@ curl -X POST http://127.0.0.1:8000/people/3/faces \
 | GET | `/alerts/review-stats` | any | `{overall, by_type: [...]}`; each has `total`, `confirmed`, `false_alarm`, `unreviewed`, `precision` (confirmed / reviewed) and `false_alarm_rate` (false alarms / reviewed). Both rates are `null` until something is reviewed. |
 | GET | `/alerts/{id}` | any | 404 if missing. |
 | POST | `/alerts` | any | Creates an alert, broadcasts `{"type": "alert", ...}` over WS. This is what the AI scripts call via `backend_client.py`. |
-| POST | `/alerts/{id}/clip` | admin, ai_service | Multipart: `file` (WebM video, max 25 MB / 60 s) and `event_seconds` (where in the clip the alert fired). One per alert. 201 with `{id, alert_id, duration_seconds, event_seconds, created_at}`; broadcasts `alert_clip`. 409 if the alert already has one, 422 if it isn't a readable WebM. The detection scripts send it about 5 s after the alert. |
-| GET | `/alerts/{id}/clip` | any | The video (`video/webm`). 404 if there is none. |
+| POST | `/alerts/{id}/events` | admin, ai_service | Another detection in the same activity: `alert_type`, `priority`, `message`, `at_seconds` (since the alert). A higher priority replaces the alert's type, priority and message, and clears a "false alarm" review. Broadcasts `alert_update`. |
+| POST | `/alerts/{id}/end` | admin, ai_service | The activity is over: `duration_seconds`. Sets `ongoing` to false and `ended_at`. Broadcasts `alert_update`. |
+| POST | `/alerts/{id}/clip` | admin, ai_service | Multipart: `file` (MP4 or WebM video, max 200 MB / 360 s) and `event_seconds` (where in the clip the activity starts). One per alert. 201 with `{id, alert_id, duration_seconds, event_seconds, created_at}`; broadcasts `alert_clip`. 409 if the alert already has one, 422 if it isn't a readable WebM. The detection scripts send it about 5 s after the alert. |
+| GET | `/alerts/{id}/clip` | any | The video (`video/mp4` or `video/webm`). 404 if there is none. |
 | GET | `/alerts/{id}/clip/poster` | any | JPEG of the frame at the moment of the alert. |
 | GET | `/alerts/{id}/images/{image_id}` | any | Snapshot of an alert from before clips existed (they can't be uploaded any more). 404 if the image belongs to another alert. |
 | PATCH | `/alerts/{id}/review` | any | `{review_status: "confirmed" \| "false_alarm" \| null}`: the operator's verdict (`null` clears it). Sets `reviewed_by`/`reviewed_at`. 400 for anything but `confirmed` once the alert is linked to an incident. Audited; broadcasts `alert_review` (`{alert_id, review_status}`). |
@@ -223,7 +225,7 @@ readable after the account is deleted.
 
 | Path | Auth | Notes |
 |---|---|---|
-| `ws://127.0.0.1:8000/ws/alerts?token=<jwt>` | JWT in query param | Rejected with `403` at handshake on an invalid/missing token or a deactivated/deleted user. Broadcasts 8 JSON message types: `alert`, `camera_status`, `incident_update`, `alert_clip` (`{alert_id, incident_id, clip}`), `alert_review` (`{alert_id, review_status}`), `person_seen` (`{person_id, camera_id, similarity, seen_at}`), `camera_runner` (`{camera_id, running}`), `account_request`. Client doesn't need to send anything after connecting. |
+| `ws://127.0.0.1:8000/ws/alerts?token=<jwt>` | JWT in query param | Rejected with `403` at handshake on an invalid/missing token or a deactivated/deleted user. Broadcasts 9 JSON message types: `alert`, `alert_update` (`{alert}`), `camera_status`, `incident_update`, `alert_clip` (`{alert_id, incident_id, clip}`), `alert_review` (`{alert_id, review_status}`), `person_seen` (`{person_id, camera_id, similarity, seen_at}`), `camera_runner` (`{camera_id, running}`), `account_request`. Client doesn't need to send anything after connecting. |
 | `ws://127.0.0.1:8000/ws/stream?token=<jwt>` | JWT in query param | Live camera frames. Send `{"subscribe": [1, 2]}` (replaces the previous list; at most 64 IDs). Each binary message is a 4-byte big-endian camera ID followed by one JPEG; a new subscriber gets each camera's current frame right away. Only the latest frame is kept, so a slow client skips frames instead of lagging. One socket carries all cameras, because browsers allow only ~6 HTTP connections per host. |
 
 ## Health
