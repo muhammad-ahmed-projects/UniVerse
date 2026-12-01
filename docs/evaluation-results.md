@@ -970,3 +970,21 @@ mock environment (someone running across the view, lying down, leaving a
 bag) before their thresholds can be called tuned. The fall rule uses the
 person's box shape only, not a pose model, so expect false alarms when
 someone lies down on purpose; the review buttons measure exactly that.
+
+## Evidence video instead of photos (2026-12-01)
+
+New alerts get one video (5 s before the event, 5 s after) instead of 3
+photos. Migration `f7a5b1c4d8e2` (`alert_clips`; upgrade, downgrade,
+upgrade, check verified on a throwaway database).
+
+**Tests:** backend pytest 101/101, ruff clean, frontend build and lint
+clean. Covered: the cut is exactly 10 s with uneven FPS; a script that just
+started; the real `BackendClient` recording and uploading; the poster is the
+event's frame; validation, roles, one clip per alert; retention and orphans;
+older alerts keep their photos.
+
+Headless Chrome E2E 13/13 on a throwaway database, with the real
+`roi_loitering` script (YOLO) on a generated video file: the alert appears
+live, "Recording" shows, the clip appears without a refresh, plays, is
+seekable, and is 10.1 s long with the event at 5.0 s (299 KB); the incident
+shows it too; no console errors. Not yet checked with a physical camera.

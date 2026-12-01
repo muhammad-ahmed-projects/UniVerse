@@ -140,12 +140,14 @@ curl -X POST http://127.0.0.1:8000/people/3/faces \
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| GET | `/alerts` | any | Newest first. Query params: `camera_id`, `unresolved_only` (bool), `limit` (1-500, default 100), `offset`. Each alert includes `images: [{id, alert_id, captured_at}]`. |
+| GET | `/alerts` | any | Newest first. Query params: `camera_id`, `unresolved_only` (bool), `limit` (1-500, default 100), `offset`. Each alert includes `clip` (or `null`) and `images: [{id, alert_id, captured_at}]` (older alerts only). |
 | GET | `/alerts/review-stats` | any | `{overall, by_type: [...]}`; each has `total`, `confirmed`, `false_alarm`, `unreviewed`, `precision` (confirmed / reviewed) and `false_alarm_rate` (false alarms / reviewed). Both rates are `null` until something is reviewed. |
 | GET | `/alerts/{id}` | any | 404 if missing. |
 | POST | `/alerts` | any | Creates an alert, broadcasts `{"type": "alert", ...}` over WS. This is what the AI scripts call via `backend_client.py`. |
-| POST | `/alerts/{id}/images` | any | Multipart, field `file`: an evidence snapshot (max 5 MB, re-encoded to JPEG). 201 with the image metadata; broadcasts `alert_image`. 409 after 10 images per alert, 422 if not an image. The AI scripts send 3 frames per alert by default (at 0 s, 1 s, 2 s). |
-| GET | `/alerts/{id}/images/{image_id}` | any | The evidence JPEG. 404 if the image belongs to another alert. |
+| POST | `/alerts/{id}/clip` | admin, ai_service | Multipart: `file` (WebM video, max 25 MB / 60 s) and `event_seconds` (where in the clip the alert fired). One per alert. 201 with `{id, alert_id, duration_seconds, event_seconds, created_at}`; broadcasts `alert_clip`. 409 if the alert already has one, 422 if it isn't a readable WebM. The detection scripts send it about 5 s after the alert. |
+| GET | `/alerts/{id}/clip` | any | The video (`video/webm`). 404 if there is none. |
+| GET | `/alerts/{id}/clip/poster` | any | JPEG of the frame at the moment of the alert. |
+| GET | `/alerts/{id}/images/{image_id}` | any | Snapshot of an alert from before clips existed (they can't be uploaded any more). 404 if the image belongs to another alert. |
 | PATCH | `/alerts/{id}/review` | any | `{review_status: "confirmed" \| "false_alarm" \| null}`: the operator's verdict (`null` clears it). Sets `reviewed_by`/`reviewed_at`. 400 for anything but `confirmed` once the alert is linked to an incident. Audited; broadcasts `alert_review` (`{alert_id, review_status}`). |
 
 ```sh
@@ -165,7 +167,7 @@ Each alert carries `review_status` (`confirmed`, `false_alarm` or `null`
 = not reviewed), `reviewed_by` and `reviewed_at`. Promoting an alert to an
 incident sets it to `confirmed`.
 
-Evidence images older than `EVIDENCE_RETENTION_DAYS` (env, default 30;
+Evidence clips and images older than `EVIDENCE_RETENTION_DAYS` (env, default 30;
 `0` keeps them forever) are deleted automatically at startup and every 6
 hours, together with any files whose alert no longer exists.
 
@@ -179,8 +181,8 @@ hours, together with any files whose alert no longer exists.
 | PATCH | `/incidents/{id}/acknowledge` | any | 400 if not currently `open`. Broadcasts `incident_update`. |
 | PATCH | `/incidents/{id}/resolve` | any | 400 unless currently `acknowledged`. Broadcasts `incident_update`. |
 
-Each incident includes `images`: the evidence of the alert it was promoted
-from (images that arrive after promotion show up too).
+Each incident includes `clips` (and, for older ones, `images`): the evidence
+of the alert it was promoted from (clips that arrive after promotion show up too).
 
 Status machine, enforced server-side: `open -> acknowledged -> resolved`.
 Resolving requires acknowledging first, and neither step can be repeated.
@@ -212,7 +214,7 @@ readable after the account is deleted.
 
 | Path | Auth | Notes |
 |---|---|---|
-| `ws://127.0.0.1:8000/ws/alerts?token=<jwt>` | JWT in query param | Rejected with `403` at handshake on an invalid/missing token or a deactivated/deleted user. Broadcasts 8 JSON message types: `alert`, `camera_status`, `incident_update`, `alert_image` (`{alert_id, incident_id, image}`), `alert_review` (`{alert_id, review_status}`), `person_seen` (`{person_id, camera_id, similarity, seen_at}`), `camera_runner` (`{camera_id, running}`), `account_request`. Client doesn't need to send anything after connecting. |
+| `ws://127.0.0.1:8000/ws/alerts?token=<jwt>` | JWT in query param | Rejected with `403` at handshake on an invalid/missing token or a deactivated/deleted user. Broadcasts 8 JSON message types: `alert`, `camera_status`, `incident_update`, `alert_clip` (`{alert_id, incident_id, clip}`), `alert_review` (`{alert_id, review_status}`), `person_seen` (`{person_id, camera_id, similarity, seen_at}`), `camera_runner` (`{camera_id, running}`), `account_request`. Client doesn't need to send anything after connecting. |
 | `ws://127.0.0.1:8000/ws/stream?token=<jwt>` | JWT in query param | Live camera frames. Send `{"subscribe": [1, 2]}` (replaces the previous list; at most 64 IDs). Each binary message is a 4-byte big-endian camera ID followed by one JPEG; a new subscriber gets each camera's current frame right away. Only the latest frame is kept, so a slow client skips frames instead of lagging. One socket carries all cameras, because browsers allow only ~6 HTTP connections per host. |
 
 ## Health

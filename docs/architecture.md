@@ -38,7 +38,7 @@ FastAPI backend (backend/app/)
 PostgreSQL                         React/TypeScript dashboard (frontend/)
   users, cameras, people,            built on TailAdmin, talks to the
   face_embeddings, alerts,           backend only through frontend/src/services/*.ts
-  alert_images, incidents,           (no inline fetch in components)
+  alert_clips, incidents,            (no inline fetch in components)
   camera_settings
 Files: backend/media/ (MEDIA_DIR)  evidence JPEGs + face thumbnails, gitignored
 ```
@@ -132,17 +132,29 @@ If several scripts run on one IP camera, one owns the view: a detection
 script (priority 1) wins over `camera_health` (priority 0, raw frames),
 and between equals the first keeps it until it's silent for 3 s.
 
-## Evidence images
+## Evidence clips
 
-When a script raises an alert, `backend_client.py` attaches the next 3
-annotated frames, one per second (`--evidence-frames`,
-`--evidence-interval`), via `POST /alerts/{id}/images`. The backend
-re-encodes each upload to JPEG (which also strips metadata), stores it
-under `MEDIA_DIR/evidence/` with a generated file name, and broadcasts
-`alert_image` so open Alerts/Incidents pages add the thumbnail live. An
-incident shows the evidence of the alert it was promoted from.
+Each alert gets one video: 5 seconds before it and 5 seconds after.
+`backend_client.py` always keeps the last seconds of annotated frames in
+memory, as 640 px JPEGs (`evidence_clip.py`, a few MB). When an alert fires
+the "before" is already there; 5 seconds later both parts are encoded as a
+VP8 WebM and posted to `POST /alerts/{id}/clip`. Detection runs at 1-6 FPS,
+so frames are repeated up to 10 FPS and the clip plays in real time.
+Recording and encoding have their own threads, so the live view and the
+detection loop don't wait. `--clip-before` / `--clip-after` change the
+lengths.
 
-Retention (proposal: "configurable retention"): images older than
+The backend decodes the upload to check it, cuts the poster (the frame of
+the event), stores both under `MEDIA_DIR` with generated names, and
+broadcasts `alert_clip`: the Alerts page shows "Recording..." and then the
+video, without a refresh. An incident shows its alert's video.
+
+Limits: stopping monitoring within 5 seconds of an alert kills the script
+before the clip is uploaded, so that alert has no video. `CAMERA_OFFLINE`
+alerts have none either. Alerts from before this feature keep their
+snapshots (`alert_images`).
+
+Retention (proposal: "configurable retention"): clips and images older than
 `EVIDENCE_RETENTION_DAYS` (default 30) are deleted at startup and every 6
 hours, along with files whose alert no longer exists.
 

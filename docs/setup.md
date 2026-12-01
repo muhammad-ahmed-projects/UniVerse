@@ -24,7 +24,7 @@ step ends with a check, so you know it worked before you move on.
 | AI scripts | Python scripts in `backend/app/ai/prototypes/` | Started from the dashboard (Monitoring), or one terminal per script |
 
 The AI scripts read a camera, detect events, and send alerts, evidence
-photos and live video to the backend. The dashboard shows all of it live.
+videos and live video to the backend. The dashboard shows all of it live.
 
 ---
 
@@ -163,8 +163,8 @@ then fill in `.env`:
 | `DATABASE_URL` | Replace `your_password_here` with your `postgres` password. If the password contains `@ : / #`, URL-encode those characters (for example `@` becomes `%40`). |
 | `JWT_SECRET` | Paste the 64-character string. It must be at least 32 characters, or the API refuses to start. |
 | `CORS_ORIGINS` | Leave as it is. |
-| `MEDIA_DIR` | Leave empty. Evidence photos and face thumbnails then go to `backend\media\` (gitignored). |
-| `EVIDENCE_RETENTION_DAYS` | Leave at `30`. Evidence photos older than this are deleted automatically. `0` keeps them forever. |
+| `MEDIA_DIR` | Leave empty. Evidence videos and face thumbnails then go to `backend\media\` (gitignored). |
+| `EVIDENCE_RETENTION_DAYS` | Leave at `30`. Evidence videos older than this are deleted automatically. `0` keeps them forever. |
 | `UNIVERSE_API_BASE` | Leave as it is. |
 | `UNIVERSE_API_USERNAME` | `ai_service` (the AI scripts' own account) |
 | `UNIVERSE_API_PASSWORD` | `ai_service123` (the dev password that the seed script creates) |
@@ -266,7 +266,7 @@ stops when you stop the backend. Start it again after a restart.
 
 On the Cameras page an admin can also **Edit** a camera (name, location,
 stream source) or **Delete** it. Deleting also deletes the camera's
-alerts, incidents and evidence photos.
+alerts, incidents and evidence videos.
 
 ### Review alerts, tune unusual activity, read the audit log
 
@@ -325,7 +325,7 @@ the **ID** column on the Cameras page. The script logs in with
 and then it:
 - reads its thresholds from the Settings page,
 - streams its annotated video to the **Live View** page,
-- sends real alerts, each with 3 evidence photos.
+- sends real alerts, each with a 10-second evidence video (5 s before, 5 s after).
 
 Try it with the dashboard's **Live View** page open in your browser:
 
@@ -336,10 +336,10 @@ python -m app.ai.prototypes.roi_loitering --source 0 --camera-id 1
 Within a few seconds, Test Camera 1's tile shows your webcam with a red
 **LIVE** label. Walk into the restricted zone, the light-blue box. Your
 box turns red when you're inside it. A `ROI_ENTRY` alert appears on the
-Alerts page without a refresh, with photo thumbnails in the **Evidence**
+Alerts page without a refresh, with a video in the **Evidence**
 column; click one to see it full size. Stay in the zone longer than the
 loitering threshold and a `LOITERING` alert follows. Promote an alert to
-an incident, and the incident keeps its evidence photos.
+an incident, and the incident keeps its evidence video.
 
 Add `--headless` if you don't want the script's own window; the
 dashboard still shows the video.
@@ -533,7 +533,7 @@ Postman, or use the `curl` examples in
 
 ## Rules for the team
 
-- Never commit `.env`, `backend/media/` (evidence photos and face
+- Never commit `.env`, `backend/media/` (evidence videos and face
   thumbnails), `face_db/`, or model files (`*.pt`). `.gitignore` already
   excludes them. Don't force-add them.
 - The seed passwords (`admin123`, `operator123`, `ai_service123`) are

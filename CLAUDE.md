@@ -491,6 +491,11 @@ all seven behaviors against the webcam, each one individually testable.
   `e6f4a0b3c5d7`. Verified: pytest 95/95, headless-Chrome E2E 21/21 with
   a live `CROWD` alert from the webcam. Running/fall/abandoned are
   unit-tested only: stage them in the mock environment in Phase 6
+- [x] Evidence video instead of photos (2026-12-01) — 5 s before + 5 s
+  after each alert as WebM (`ai/prototypes/evidence_clip.py`,
+  `POST /alerts/{id}/clip`, `alert_clips`, migration `f7a5b1c4d8e2`);
+  older alerts keep their photos. Verified: pytest 101/101, E2E 13/13 with
+  the real script on a generated video; a physical-camera check is pending
 - [ ] Phase 6: Testing & Evaluation — Section 12's table consolidated
   in `/docs/evaluation-results.md` (9/11 rows PASS, reusing earlier
   Phase 1/3/5 results). **Not done:** face recognition (1/3 team
@@ -513,7 +518,7 @@ all seven behaviors against the webcam, each one individually testable.
   routes, review-flow races, resolve-before-acknowledge, unbounded
   lists, dead `/profile` links, WS retry loop on bad tokens; plus dead
   TailAdmin code/branding). Added a backend pytest suite (28/28 pass at
-  the time, 95 now;
+  the time, 101 now;
   separate `universe_test` DB) and ruff config; 28/28 headless-browser
   E2E checks pass. Details in `/docs/evaluation-results.md`. Run
   `python -m pytest` (backend) and `npm run build && npm run lint`
