@@ -988,3 +988,15 @@ Headless Chrome E2E 13/13 on a throwaway database, with the real
 live, "Recording" shows, the clip appears without a refresh, plays, is
 seekable, and is 10.1 s long with the event at 5.0 s (299 KB); the incident
 shows it too; no console errors. Not yet checked with a physical camera.
+
+## Watchlist, schedule, phone alerts, PDF report (2026-12-01)
+
+Migration `a8b6c2d5e9f3` (round trip verified). pytest 120/120, ruff, build
+and lint clean. Headless Chrome E2E 12/12 on a throwaway database: block a
+person; save a schedule; with a schedule that is off, the real
+`roi_loitering` script ran the whole test video (which raises six alerts
+when on) and raised none; PDF downloaded; audit entries; no console errors.
+
+**Not verified live:** a real Telegram message (needs the team's bot; tests
+use a stand-in and check that the token never reaches the log) and a
+`BLOCKED_PERSON` alert from a real face (the matching is unit-tested).

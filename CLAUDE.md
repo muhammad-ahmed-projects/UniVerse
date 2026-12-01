@@ -496,6 +496,12 @@ all seven behaviors against the webcam, each one individually testable.
   `POST /alerts/{id}/clip`, `alert_clips`, migration `f7a5b1c4d8e2`);
   older alerts keep their photos. Verified: pytest 101/101, E2E 13/13 with
   the real script on a generated video; a physical-camera check is pending
+- [x] Watchlist (`BLOCKED_PERSON`), restricted-area schedule, Telegram
+  phone alerts (off unless set in `.env`), incident PDF report (2026-12-01,
+  team's optional extras) — migration `a8b6c2d5e9f3`, pytest 120/120, E2E
+  12/12. Real Telegram message and real blocked face still to be tried.
+  Optional extras not built yet: zone drawing, analytics/heatmap,
+  entry/exit counter, face blur, floor plan, cross-camera ID
 - [ ] Phase 6: Testing & Evaluation — Section 12's table consolidated
   in `/docs/evaluation-results.md` (9/11 rows PASS, reusing earlier
   Phase 1/3/5 results). **Not done:** face recognition (1/3 team
@@ -518,7 +524,7 @@ all seven behaviors against the webcam, each one individually testable.
   routes, review-flow races, resolve-before-acknowledge, unbounded
   lists, dead `/profile` links, WS retry loop on bad tokens; plus dead
   TailAdmin code/branding). Added a backend pytest suite (28/28 pass at
-  the time, 101 now;
+  the time, 120 now;
   separate `universe_test` DB) and ruff config; 28/28 headless-browser
   E2E checks pass. Details in `/docs/evaluation-results.md`. Run
   `python -m pytest` (backend) and `npm run build && npm run lint`

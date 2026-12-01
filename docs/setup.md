@@ -285,6 +285,19 @@ alerts, incidents and evidence videos.
   Set any of them to `0` to turn that alert off. Restart the camera's
   monitoring to apply changes. To test quickly, set **Crowd: people** to
   `1` and stand in front of the webcam.
+- **Registered People > Block**: puts a person on the watchlist. When face
+  recognition sees them on any camera, a high-priority "Blocked person"
+  alert is raised (at most every 30 s).
+- **Settings > Restricted Area Schedule**: restricted-area and loitering
+  alerts only at certain times and weekdays.
+- **Incidents > PDF**: downloads a report of the incident.
+- **Phone alerts (Telegram)**: create a bot with @BotFather, send it a
+  message, then set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in
+  `backend\.env` and restart the backend. To find the chat id, open
+  `https://api.telegram.org/bot<token>/getUpdates` in your own browser.
+  Never share the token or commit it. Settings has a test button. Photos
+  are sent only with `TELEGRAM_SEND_PHOTO=true`, because they leave this
+  computer.
 - **Audit Log** (admin only, in the sidebar): every sign-in and failed
   sign-in, account change, camera and settings change, monitoring
   start/stop, face-photo access, alert review and incident action, with

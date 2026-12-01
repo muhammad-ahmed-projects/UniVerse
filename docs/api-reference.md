@@ -71,7 +71,7 @@ curl -X POST http://127.0.0.1:8000/auth/register \
 | DELETE | `/cameras/{id}` | admin | 204 on success. |
 | POST | `/cameras/{id}/heartbeat` | any | `{status: "online" \| "offline"}` from `camera_health.py`. Updates `status` (and `last_seen_at` when online); broadcasts `camera_status` only when the status changes. |
 | GET | `/cameras/{id}/settings` | any | Returns ROI/loiter/tamper/face/unusual-activity thresholds; creates a default row on first read. |
-| PUT | `/cameras/{id}/settings` | admin | Upserts all 14 threshold fields (see `camera_settings` schema). ROI validated so `x1<x2` and `y1<y2`; `face_match_threshold` must be 0.2-0.9; `crowd_threshold` 0-100 (int), `running_speed` 0-5, `abandoned_seconds` 0-3600, `fall_seconds` 0-60 (`0` turns that rule off). |
+| PUT | `/cameras/{id}/settings` | admin | Upserts all 18 fields (see `camera_settings` schema). ROI validated so `x1<x2` and `y1<y2`; `face_match_threshold` must be 0.2-0.9; `crowd_threshold` 0-100 (int), `running_speed` 0-5, `abandoned_seconds` 0-3600, `fall_seconds` 0-60 (`0` turns that rule off); `schedule_enabled`, `schedule_start`/`schedule_end` (`HH:MM`, an end before the start runs past midnight), `schedule_days` (digits 0-6, 0 = Monday). |
 | POST | `/cameras/{id}/frame?source=<script>&priority=<0-9>` | any | Live-view frame from an AI script. Body is the raw JPEG with `Content-Type: image/jpeg` (else 415), at most 1 MB (else 413), must start with JPEG magic bytes (else 422). 204 on success. 409 if another script owns this camera's live view: a higher `priority` takes over (detection scripts send 1, `camera_health` 0); between equals the first one keeps it until it has been silent for 3 s. Frames are held in memory only, never stored. |
 
 `PUT /cameras/{id}` rejects a `stream_source` containing `:***@` (the
@@ -123,13 +123,14 @@ curl -X POST http://127.0.0.1:8000/cameras/1/runner \
 | GET | `/people` | any | List. Each person has `face_count`, `last_seen_at`, `last_seen_camera_id`. |
 | GET | `/people/{id}` | any | 404 if missing. |
 | POST | `/people` | admin | `{name, notes?}`. The consent record; add face photos next. |
+| PATCH | `/people/{id}` | admin | `{is_blocked}`: put the person on the watchlist or take them off. Audited. |
 | DELETE | `/people/{id}` | admin | 204. Also deletes the person's face samples and their thumbnail files. |
 | POST | `/people/{id}/faces` | admin | Multipart, field `file`: one photo (JPEG/PNG/WebP/BMP, max 5 MB). The server runs InsightFace on it and stores the 512-d embedding plus a cropped thumbnail. 422 if no face, more than one face (`Found N faces...`), or a face under 60 px wide; 409 after 20 photos. The first call loads the model (several seconds). Returns `{id, person_id, created_at}`; the embedding is never returned here. |
 | GET | `/people/{id}/faces` | admin | The person's face samples (metadata). |
 | GET | `/people/{id}/faces/{face_id}/image` | admin | Cropped face thumbnail (JPEG, `Cache-Control: no-store`). |
 | DELETE | `/people/{id}/faces/{face_id}` | admin | 204. Deletes the sample and its thumbnail. |
 | POST | `/people/{id}/sightings` | admin, ai_service | `{camera_id, similarity}` from `face_recognition.py` when it recognizes this person. Sets `last_seen_at`/`last_seen_camera_id` and broadcasts `person_seen`. 400 for an unknown camera. |
-| GET | `/face-embeddings` | admin, ai_service | `[{person_id, name, embedding}]` for every face sample of every active person; what `face_recognition.py` matches against. Operators get 403. |
+| GET | `/face-embeddings` | admin, ai_service | `[{person_id, name, is_blocked, embedding}]` for every face sample of every active person; what `face_recognition.py` matches against. Operators get 403. |
 
 ```sh
 curl -X POST http://127.0.0.1:8000/people/3/faces \
@@ -161,7 +162,7 @@ curl -X POST http://127.0.0.1:8000/alerts \
 Alert types emitted by the AI scripts: `ROI_ENTRY`, `LOITERING`,
 `CROWD`, `RUNNING`, `FALL_DETECTED`, `ABANDONED_OBJECT`,
 `TAMPER_COVERED`, `TAMPER_MOVED`, `TAMPER_DEFOCUSED`, `CAMERA_OFFLINE`,
-`CAMERA_ONLINE`, `UNKNOWN_FACE`.
+`CAMERA_ONLINE`, `UNKNOWN_FACE`, `BLOCKED_PERSON`.
 
 Each alert carries `review_status` (`confirmed`, `false_alarm` or `null`
 = not reviewed), `reviewed_by` and `reviewed_at`. Promoting an alert to an
@@ -178,6 +179,7 @@ hours, together with any files whose alert no longer exists.
 | GET | `/incidents` | any | Newest first. Query params: `status` (`open`/`acknowledged`/`resolved`, else 422), `limit` (1-500, default 100), `offset`. |
 | GET | `/incidents/{id}` | any | 404 if missing. |
 | POST | `/incidents` | any | Promotes an alert to an incident. `{camera_id, title, description?, priority?, source_alert_id?}`. 400 if `source_alert_id` doesn't exist, belongs to a different camera, or is already linked to an incident. Broadcasts `incident_update`. |
+| GET | `/incidents/{id}/report.pdf` | any | PDF report: details, who acknowledged/resolved, alerts, evidence frames. Audited. |
 | PATCH | `/incidents/{id}/acknowledge` | any | 400 if not currently `open`. Broadcasts `incident_update`. |
 | PATCH | `/incidents/{id}/resolve` | any | 400 unless currently `acknowledged`. Broadcasts `incident_update`. |
 
@@ -203,6 +205,13 @@ person create/delete, face photo add/view/delete, alert reviews, and
 incident create/acknowledge/resolve. There is no endpoint to edit or
 delete entries. `actor_username` is a snapshot, so the entry stays
 readable after the account is deleted.
+
+## Notifications (admin only)
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| GET | `/notifications/telegram` | admin | `{configured, min_priority, sends_photos}`. The token and chat id are never returned. |
+| POST | `/notifications/telegram/test` | admin | Sends a test message. 400 if not set up, 502 if Telegram refuses it. |
 
 ## Dashboard
 
