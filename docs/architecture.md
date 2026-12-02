@@ -5,6 +5,8 @@ video to standalone AI scripts, which detect people and security events
 and report them to a central backend, which a real-time dashboard
 displays to a human operator for review.
 
+The database tables and their relations are in [erd.md](erd.md).
+
 ## Components
 
 ```

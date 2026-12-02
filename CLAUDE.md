@@ -522,7 +522,11 @@ all seven behaviors against the webcam, each one individually testable.
   constraints), `/docs/setup.md` (fresh-clone-to-running, backend +
   frontend + an AI script against a real camera), `/docs/api-reference.md`
   (every endpoint, auth requirement, example `curl` calls). Evaluation
-  results already covered by `/docs/evaluation-results.md`.
+  results already covered by `/docs/evaluation-results.md`. Database ERD
+  (2026-12-02): `/docs/erd.md` (Mermaid, checked against the live DB at
+  head `b9c7d3e6f0a4`: 10 tables, 12 foreign keys) + `/docs/erd.png`,
+  editable copy on the "ERD" page of the UniVerse Figma file. Update
+  `erd.md` with every migration; Figma only when needed
 - [ ] Mock-environment demo + final report/presentation (Phase 7, steps
   2-3) — needs the team's physical camera setup, not yet done
 - [x] Full-codebase audit against Section 11 (2026-11-18) — 22 issues
